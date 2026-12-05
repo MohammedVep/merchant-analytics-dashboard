@@ -1,0 +1,100 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light;
+  --surface-0: #f6f6f4;
+  --surface-1: #ffffff;
+  --surface-2: #ffffff;
+  --text-primary: #191919;
+  --text-secondary: #666666;
+  --border: #e4e4e0;
+  --grid: #ececea;
+  --hover: #f1f1ee;
+  --series-1: #257de0;
+  --critical: #d03b3c;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --surface-0: #111111;
+    --surface-1: #191919;
+    --surface-2: #222222;
+    --text-primary: #efefef;
+    --text-secondary: #9c9c9c;
+    --border: #2e2e2e;
+    --grid: #2a2a2a;
+    --hover: #242424;
+    --series-1: #338ced;
+    --critical: #eb6263;
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --surface-0: #111111;
+  --surface-1: #191919;
+  --surface-2: #222222;
+  --text-primary: #efefef;
+  --text-secondary: #9c9c9c;
+  --border: #2e2e2e;
+  --grid: #2a2a2a;
+  --hover: #242424;
+  --series-1: #338ced;
+  --critical: #eb6263;
+}
+
+@theme inline {
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+}
+
+body {
+  background: var(--surface-0);
+  color: var(--text-primary);
+  font-family: var(--font-geist-sans), system-ui, sans-serif;
+}
+
+@layer components {
+  .card {
+    background: var(--surface-1);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 1rem 1.25rem;
+    min-width: 0;
+  }
+  .chip {
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 0.3rem 0.8rem;
+    font-size: 0.8125rem;
+    color: var(--text-primary);
+    background: var(--surface-1);
+    cursor: pointer;
+  }
+  .chip:hover:not(:disabled) { background: var(--hover); }
+  .chip:disabled { opacity: 0.5; cursor: default; }
+  .chip-active {
+    border-color: var(--series-1);
+    background: var(--series-1);
+    color: #fff;
+  }
+  .chip-active:hover:not(:disabled) { background: var(--series-1); }
+  .field {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 0.35rem 0.6rem;
+    font-size: 0.875rem;
+    color: var(--text-primary);
+    background: var(--surface-1);
+  }
+  .btn-primary {
+    border-radius: 8px;
+    padding: 0.5rem 1rem;
+    font-size: 0.875rem;
+    font-weight: 500;
+    color: #fff;
+    background: var(--series-1);
+  }
+  .btn-primary:disabled { opacity: 0.5; }
+}

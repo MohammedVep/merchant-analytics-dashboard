@@ -1,0 +1,309 @@
+import { DATASET_COVERAGE, loadOrders, type OrderLine } from "./data";
+import { assertRange, eachDay, inRange, type DateRange } from "./dates";
+
+/**
+ * One function per metric. Every function takes an exact, inclusive
+ * startDate and endDate (YYYY-MM-DD) and reads only rows from the CSV.
+ *
+ * Date basis:
+ *   - Sales metrics filter on order_date. Returned rows are KEPT: an order
+ *     that was later returned still counts as a sale on the day it was placed.
+ *   - Return / refund metrics filter on return_date ONLY. The order date of a
+ *     returned item is never used to decide whether a return is in range.
+ */
+
+export type DateBasis = "order_date" | "return_date" | "order_date + return_date";
+export type Unit = "currency" | "count";
+
+interface ResultBase {
+  metric: MetricName;
+  label: string;
+  startDate: string;
+  endDate: string;
+  dateBasis: DateBasis;
+  /** CSV rows that matched the range (after the date-basis filter). */
+  rowsMatched: number;
+  notes: string[];
+}
+
+export interface KpiResult extends ResultBase {
+  kind: "kpi";
+  unit: Unit;
+  /** null when the metric is undefined for the range (e.g. AOV with 0 orders). */
+  value: number | null;
+  breakdown?: { label: string; value: number; unit: Unit }[];
+}
+
+export interface BreakdownResult extends ResultBase {
+  kind: "breakdown";
+  unit: Unit;
+  rows: { label: string; value: number; secondary?: string }[];
+}
+
+export interface TimeseriesResult extends ResultBase {
+  kind: "timeseries";
+  unit: Unit;
+  points: { date: string; value: number }[];
+}
+
+export interface TableResult extends ResultBase {
+  kind: "table";
+  columns: string[];
+  rows: (string | number)[][];
+}
+
+export type MetricResult = KpiResult | BreakdownResult | TimeseriesResult | TableResult;
+
+const cents = (n: number) => Math.round(n * 100) / 100;
+const sum = (xs: number[]) => cents(xs.reduce((a, b) => a + b, 0));
+
+function coverageNotes(r: DateRange): string[] {
+  const notes: string[] = [];
+  if (r.startDate < DATASET_COVERAGE.start || r.endDate > DATASET_COVERAGE.end) {
+    notes.push(
+      `Part of this range falls outside the export (${DATASET_COVERAGE.start} to ${DATASET_COVERAGE.end}); no rows exist there and none were invented.`,
+    );
+  }
+  return notes;
+}
+
+function byOrderDate(r: DateRange): OrderLine[] {
+  return loadOrders().filter((o) => inRange(o.orderDate, r));
+}
+
+function byReturnDate(r: DateRange): OrderLine[] {
+  return loadOrders().filter((o) => o.returned && inRange(o.returnDate, r));
+}
+
+function base(metric: MetricName, r: DateRange, dateBasis: DateBasis, rowsMatched: number): ResultBase {
+  return { metric, label: METRIC_LABELS[metric], ...r, dateBasis, rowsMatched, notes: coverageNotes(r) };
+}
+
+function groupSum(rows: OrderLine[], key: (o: OrderLine) => string, val: (o: OrderLine) => number) {
+  const m = new Map<string, number>();
+  for (const o of rows) m.set(key(o), (m.get(key(o)) ?? 0) + val(o));
+  return [...m.entries()].map(([label, value]) => ({ label, value: cents(value) })).sort((a, b) => b.value - a.value);
+}
+
+// ---------------------------------------------------------------- sales (order_date)
+
+/** Gross sales: Σ quantity × unit_price for line items ordered in range (returned rows kept). */
+export function getGrossSales(startDate: string, endDate: string): KpiResult {
+  const r = assertRange(startDate, endDate);
+  const rows = byOrderDate(r);
+  return { kind: "kpi", unit: "currency", value: sum(rows.map((o) => o.quantity * o.unitPrice)), ...base("gross_sales", r, "order_date", rows.length) };
+}
+
+/** Discounts: Σ discount_amount for line items ordered in range. */
+export function getDiscounts(startDate: string, endDate: string): KpiResult {
+  const r = assertRange(startDate, endDate);
+  const rows = byOrderDate(r);
+  return { kind: "kpi", unit: "currency", value: sum(rows.map((o) => o.discountAmount)), ...base("discounts", r, "order_date", rows.length) };
+}
+
+/** Total sales: Σ line_total (after discounts, before returns) for line items ordered in range. */
+export function getTotalSales(startDate: string, endDate: string): KpiResult {
+  const r = assertRange(startDate, endDate);
+  const rows = byOrderDate(r);
+  return { kind: "kpi", unit: "currency", value: sum(rows.map((o) => o.lineTotal)), ...base("total_sales", r, "order_date", rows.length) };
+}
+
+/** Orders: count of distinct order_id placed in range. */
+export function getOrderCount(startDate: string, endDate: string): KpiResult {
+  const r = assertRange(startDate, endDate);
+  const rows = byOrderDate(r);
+  return { kind: "kpi", unit: "count", value: new Set(rows.map((o) => o.orderId)).size, ...base("orders", r, "order_date", rows.length) };
+}
+
+/** Units sold: Σ quantity for line items ordered in range (returned rows kept). */
+export function getUnitsSold(startDate: string, endDate: string): KpiResult {
+  const r = assertRange(startDate, endDate);
+  const rows = byOrderDate(r);
+  return { kind: "kpi", unit: "count", value: rows.reduce((a, o) => a + o.quantity, 0), ...base("units_sold", r, "order_date", rows.length) };
+}
+
+/** Average order value: Σ line_total ÷ distinct orders, for orders placed in range. */
+export function getAverageOrderValue(startDate: string, endDate: string): KpiResult {
+  const r = assertRange(startDate, endDate);
+  const rows = byOrderDate(r);
+  const orders = new Set(rows.map((o) => o.orderId)).size;
+  const result: KpiResult = {
+    kind: "kpi",
+    unit: "currency",
+    value: orders === 0 ? null : cents(rows.reduce((a, o) => a + o.lineTotal, 0) / orders),
+    ...base("average_order_value", r, "order_date", rows.length),
+  };
+  if (orders === 0) result.notes.push("No orders in range, so average order value is undefined.");
+  return result;
+}
+
+/** Sales by channel: Σ line_total grouped by sales_channel, orders placed in range. */
+export function getSalesByChannel(startDate: string, endDate: string): BreakdownResult {
+  const r = assertRange(startDate, endDate);
+  const rows = byOrderDate(r);
+  return { kind: "breakdown", unit: "currency", rows: groupSum(rows, (o) => o.salesChannel, (o) => o.lineTotal), ...base("sales_by_channel", r, "order_date", rows.length) };
+}
+
+/** Sales by category: Σ line_total grouped by product_category, orders placed in range. */
+export function getSalesByCategory(startDate: string, endDate: string): BreakdownResult {
+  const r = assertRange(startDate, endDate);
+  const rows = byOrderDate(r);
+  return { kind: "breakdown", unit: "currency", rows: groupSum(rows, (o) => o.productCategory, (o) => o.lineTotal), ...base("sales_by_category", r, "order_date", rows.length) };
+}
+
+/** Top products: Σ line_total and units grouped by product_title, orders placed in range. */
+export function getTopProducts(startDate: string, endDate: string): BreakdownResult {
+  const r = assertRange(startDate, endDate);
+  const rows = byOrderDate(r);
+  const units = new Map<string, number>();
+  for (const o of rows) units.set(o.productTitle, (units.get(o.productTitle) ?? 0) + o.quantity);
+  return {
+    kind: "breakdown",
+    unit: "currency",
+    rows: groupSum(rows, (o) => o.productTitle, (o) => o.lineTotal).map((row) => ({ ...row, secondary: `${units.get(row.label)} units` })),
+    ...base("top_products", r, "order_date", rows.length),
+  };
+}
+
+/** Daily sales: Σ line_total per order_date. Days with no orders are shown as 0 (no rows), never estimated. */
+export function getDailySales(startDate: string, endDate: string): TimeseriesResult {
+  const r = assertRange(startDate, endDate);
+  const rows = byOrderDate(r);
+  const totals = new Map<string, number>();
+  for (const o of rows) totals.set(o.orderDate, (totals.get(o.orderDate) ?? 0) + o.lineTotal);
+  return {
+    kind: "timeseries",
+    unit: "currency",
+    points: eachDay(r).map((date) => ({ date, value: cents(totals.get(date) ?? 0) })),
+    ...base("daily_sales", r, "order_date", rows.length),
+  };
+}
+
+/** Customer mix: distinct orders split by is_repeat_customer, orders placed in range. */
+export function getCustomerMix(startDate: string, endDate: string): BreakdownResult {
+  const r = assertRange(startDate, endDate);
+  const rows = byOrderDate(r);
+  const orders = new Map<string, boolean>();
+  for (const o of rows) orders.set(o.orderId, o.isRepeatCustomer);
+  const repeat = [...orders.values()].filter(Boolean).length;
+  return {
+    kind: "breakdown",
+    unit: "count",
+    rows: [
+      { label: "First-time customer orders", value: orders.size - repeat },
+      { label: "Repeat customer orders", value: repeat },
+    ],
+    ...base("customer_mix", r, "order_date", rows.length),
+  };
+}
+
+/** Fulfillment status: line items grouped by fulfillment_status, orders placed in range. */
+export function getFulfillmentStatus(startDate: string, endDate: string): BreakdownResult {
+  const r = assertRange(startDate, endDate);
+  const rows = byOrderDate(r);
+  return { kind: "breakdown", unit: "count", rows: groupSum(rows, (o) => o.fulfillmentStatus, () => 1), ...base("fulfillment_status", r, "order_date", rows.length) };
+}
+
+// ---------------------------------------------------------------- returns (return_date only)
+
+/** Refunds: Σ refund_amount for items whose return_date is in range. */
+export function getRefunds(startDate: string, endDate: string): KpiResult {
+  const r = assertRange(startDate, endDate);
+  const rows = byReturnDate(r);
+  return { kind: "kpi", unit: "currency", value: sum(rows.map((o) => o.refundAmount)), ...base("refunds", r, "return_date", rows.length) };
+}
+
+/** Returns: returned line items and units whose return_date is in range. */
+export function getReturns(startDate: string, endDate: string): KpiResult {
+  const r = assertRange(startDate, endDate);
+  const rows = byReturnDate(r);
+  return {
+    kind: "kpi",
+    unit: "count",
+    value: rows.length,
+    breakdown: [{ label: "Units returned", value: rows.reduce((a, o) => a + o.quantity, 0), unit: "count" }],
+    ...base("returns", r, "return_date", rows.length),
+  };
+}
+
+/** Returns by reason: returned line items grouped by return_reason, return_date in range. */
+export function getReturnsByReason(startDate: string, endDate: string): BreakdownResult {
+  const r = assertRange(startDate, endDate);
+  const rows = byReturnDate(r);
+  const refunds = new Map<string, number>();
+  for (const o of rows) refunds.set(o.returnReason ?? "Unspecified", (refunds.get(o.returnReason ?? "Unspecified") ?? 0) + o.refundAmount);
+  return {
+    kind: "breakdown",
+    unit: "count",
+    rows: groupSum(rows, (o) => o.returnReason ?? "Unspecified", () => 1).map((row) => ({
+      ...row,
+      secondary: `$${cents(refunds.get(row.label) ?? 0).toFixed(2)} refunded`,
+    })),
+    ...base("returns_by_reason", r, "return_date", rows.length),
+  };
+}
+
+/** Returned items: every returned line item whose return_date is in range. */
+export function getReturnedItems(startDate: string, endDate: string): TableResult {
+  const r = assertRange(startDate, endDate);
+  const rows = byReturnDate(r).sort((a, b) => (a.returnDate! < b.returnDate! ? -1 : 1));
+  return {
+    kind: "table",
+    columns: ["Return date", "Order", "Order date", "Product", "Variant", "Reason", "Refund"],
+    rows: rows.map((o) => [o.returnDate!, o.orderId, o.orderDate, o.productTitle, o.variant, o.returnReason ?? "", o.refundAmount]),
+    ...base("returned_items", r, "return_date", rows.length),
+  };
+}
+
+// ---------------------------------------------------------------- combined
+
+/** Net sales: total sales (orders placed in range) minus refunds (returns dated in range). */
+export function getNetSales(startDate: string, endDate: string): KpiResult {
+  const r = assertRange(startDate, endDate);
+  const sales = getTotalSales(r.startDate, r.endDate);
+  const refunds = getRefunds(r.startDate, r.endDate);
+  return {
+    kind: "kpi",
+    unit: "currency",
+    value: cents((sales.value ?? 0) - (refunds.value ?? 0)),
+    breakdown: [
+      { label: "Total sales (by order date)", value: sales.value ?? 0, unit: "currency" },
+      { label: "Refunds (by return date)", value: -(refunds.value ?? 0), unit: "currency" },
+    ],
+    ...base("net_sales", r, "order_date + return_date", sales.rowsMatched + refunds.rowsMatched),
+  };
+}
+
+// ---------------------------------------------------------------- registry
+
+export const METRICS = {
+  gross_sales: { fn: getGrossSales, label: "Gross sales", description: "Gross sales (quantity × unit price, before discounts and returns) for line items ORDERED in the range. Returned rows are included." },
+  discounts: { fn: getDiscounts, label: "Discounts", description: "Total discount amount on line items ORDERED in the range." },
+  total_sales: { fn: getTotalSales, label: "Total sales", description: "Sum of line totals (after discounts, before returns) for line items ORDERED in the range. Returned rows are included." },
+  net_sales: { fn: getNetSales, label: "Net sales", description: "Total sales for orders PLACED in the range minus refunds for items RETURNED in the range (refunds filtered by return date only)." },
+  orders: { fn: getOrderCount, label: "Orders", description: "Number of distinct orders PLACED in the range." },
+  units_sold: { fn: getUnitsSold, label: "Units sold", description: "Units on line items ORDERED in the range. Returned rows are included." },
+  average_order_value: { fn: getAverageOrderValue, label: "Average order value", description: "Total sales ÷ distinct orders, for orders PLACED in the range." },
+  sales_by_channel: { fn: getSalesByChannel, label: "Sales by channel", description: "Total sales grouped by sales channel, for orders PLACED in the range." },
+  sales_by_category: { fn: getSalesByCategory, label: "Sales by category", description: "Total sales grouped by product category, for orders PLACED in the range." },
+  top_products: { fn: getTopProducts, label: "Top products", description: "Products ranked by total sales (with units), for orders PLACED in the range." },
+  daily_sales: { fn: getDailySales, label: "Daily sales", description: "Total sales per order date across the range, one point per calendar day." },
+  customer_mix: { fn: getCustomerMix, label: "Customer mix", description: "Orders PLACED in the range split into first-time vs repeat customers." },
+  fulfillment_status: { fn: getFulfillmentStatus, label: "Fulfillment status", description: "Line items ORDERED in the range grouped by fulfillment status." },
+  refunds: { fn: getRefunds, label: "Refunds", description: "Total refund amount for items whose RETURN DATE is in the range. Order date is ignored." },
+  returns: { fn: getReturns, label: "Returns", description: "Returned line items and units whose RETURN DATE is in the range. Order date is ignored." },
+  returns_by_reason: { fn: getReturnsByReason, label: "Returns by reason", description: "Returned line items grouped by reason, for items whose RETURN DATE is in the range." },
+  returned_items: { fn: getReturnedItems, label: "Returned items", description: "Row-level list of items whose RETURN DATE is in the range." },
+} as const satisfies Record<string, { fn: (s: string, e: string) => MetricResult; label: string; description: string }>;
+
+export type MetricName = keyof typeof METRICS;
+export const METRIC_NAMES = Object.keys(METRICS) as MetricName[];
+const METRIC_LABELS = Object.fromEntries(METRIC_NAMES.map((k) => [k, METRICS[k].label])) as Record<MetricName, string>;
+
+export function isMetricName(name: string): name is MetricName {
+  return Object.prototype.hasOwnProperty.call(METRICS, name);
+}
+
+export function runMetric(name: MetricName, startDate: string, endDate: string): MetricResult {
+  return METRICS[name].fn(startDate, endDate);
+}

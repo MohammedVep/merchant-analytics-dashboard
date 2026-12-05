@@ -1,0 +1,185 @@
+# Merchant Analytics Dashboard
+
+A live, generative analytics dashboard for a single store, built with **Next.js 16 (App Router) + TypeScript**.
+
+- **Overview**: pick a date range (Yesterday, Last week, This month, Last month, the full export, or custom) and every card loads from its own metric function.
+- **Ask the dashboard**: type a question in plain English. Claude decides which metrics it needs and calls **one tool per metric, each with an exact `start_date` and `end_date`**. The results stream back and appear as cards while it works, followed by a short written answer that uses only numbers the tools returned.
+
+The only data source is **Store Order History, May to October 2025** (`data/store-order-history-2025-05-to-10.csv`). It is a byte-for-byte copy of the original export (SHA-256 `d9a3972b479af93a8c9a359f833c2f2fb6913ff07899495105c7a0ecd93dbb05`). Returned rows are kept. No rows are generated, sampled, or filled in.
+
+---
+
+## Data
+
+| | |
+|---|---|
+| File | `data/store-order-history-2025-05-to-10.csv` |
+| Grain | One row per order line item |
+| Rows | 28 line items across 20 orders |
+| Returned rows | 8 (all kept) |
+| Order dates | 2025-05-06 → 2025-10-27 |
+| Return dates | 2025-07-08 → 2025-10-27 |
+| Coverage | 2025-05-01 → 2025-10-31 |
+
+Columns: `order_id, line_item_id, order_date, customer_id, is_repeat_customer, product_id, product_title, product_category, variant, quantity, unit_price, discount_amount, line_total, sales_channel, fulfillment_status, returned, return_date, return_reason, refund_amount`.
+
+The loader (`src/lib/data.ts`) checks the header and every row's column count, numbers, and booleans. If the file is malformed it throws an error and does not guess. If you query a range outside the coverage window, the result is `0`/empty and includes a note saying the export has no data there.
+
+## Rules
+
+### Date ranges
+
+All ranges are **inclusive** calendar dates (`YYYY-MM-DD`). Relative ranges never include today, because today is not a complete day.
+
+| Phrase | Start | End |
+|---|---|---|
+| Yesterday | today − 1 | today − 1 |
+| **Last week** | **today − 7** | **yesterday** |
+| **This month** | **1st of the current month** | **yesterday** |
+| Last month | 1st of the previous month | last day of the previous month |
+
+On the 1st of a month, "This month" has no complete days yet, so the dashboard says so and does not show an empty or negative range.
+
+**What "today" is.** The export ends in October 2025, so by default the dashboard reports **as of 2025-10-28** (yesterday = 2025-10-27, the last order date in the file). You can change this with the *Today (as-of date)* picker in the UI or with `DASHBOARD_TODAY` (`YYYY-MM-DD`, or `system` for the server clock). With the default:
+
+- Last week = `2025-10-21 → 2025-10-27`
+- This month = `2025-10-01 → 2025-10-27`
+
+### Which date each metric filters on
+
+| Metric family | Filtered on | Returned rows |
+|---|---|---|
+| Sales (gross, discounts, total, orders, units, AOV, channel, category, products, daily, customer mix, fulfillment) | `order_date` | **Kept.** A sale that was later returned still counts on the day it was ordered. |
+| **Returns and refunds** (refunds, returns, returns by reason, returned items) | **`return_date` only** | Only returned rows. The order date is never used. |
+| Net sales | Total sales by `order_date` − refunds by `return_date` | Both of the above |
+
+Example from the data: order `#1188` was placed on 2025-05-27 and returned on 2025-07-08 for $94.00. Refunds for May are **$0.00** and refunds for July are **$94.00**. The $94.00 sale still counts in May's total sales.
+
+## Metric functions
+
+Each metric is a separate function in `src/lib/metrics.ts` with the signature `(startDate: string, endDate: string) => MetricResult`. Each one validates its range and throws a `DateRangeError` if a date isn't a real `YYYY-MM-DD` date or if start > end. The same functions back the overview cards, the REST endpoint, and the Claude tools (`get_<metric>`).
+
+| Metric (tool name `get_…`) | Function | Definition | Basis |
+|---|---|---|---|
+| `gross_sales` | `getGrossSales` | Σ quantity × unit_price | order date |
+| `discounts` | `getDiscounts` | Σ discount_amount | order date |
+| `total_sales` | `getTotalSales` | Σ line_total (after discounts, before returns) | order date |
+| `net_sales` | `getNetSales` | total sales − refunds | order + return date |
+| `orders` | `getOrderCount` | distinct order_id | order date |
+| `units_sold` | `getUnitsSold` | Σ quantity | order date |
+| `average_order_value` | `getAverageOrderValue` | total sales ÷ orders (`null` when 0 orders) | order date |
+| `sales_by_channel` | `getSalesByChannel` | total sales by sales_channel | order date |
+| `sales_by_category` | `getSalesByCategory` | total sales by product_category | order date |
+| `top_products` | `getTopProducts` | total sales and units by product | order date |
+| `daily_sales` | `getDailySales` | total sales per calendar day (days with no orders = 0) | order date |
+| `customer_mix` | `getCustomerMix` | orders from first-time vs repeat customers | order date |
+| `fulfillment_status` | `getFulfillmentStatus` | line items by fulfillment_status | order date |
+| `refunds` | `getRefunds` | Σ refund_amount | **return date** |
+| `returns` | `getReturns` | returned line items (+ units) | **return date** |
+| `returns_by_reason` | `getReturnsByReason` | returned line items by reason (+ $ refunded) | **return date** |
+| `returned_items` | `getReturnedItems` | row-level list of returns | **return date** |
+
+Every result includes the exact `startDate`/`endDate` used, its `dateBasis`, how many CSV rows matched, and any coverage notes.
+
+## How the generative part works
+
+`src/lib/agent.ts` runs a tool-use loop on the Anthropic Messages API (`@anthropic-ai/sdk`):
+
+1. There is **one tool per metric**, generated from the registry. Each tool takes exactly `{ start_date, end_date }` (`strict: true`, no extra properties).
+2. The user message gives the model today's date and yesterday's date. The system prompt includes the date rules above and the order-date and return-date rules. It also tells the model that every number it states must come from a tool result.
+3. The model may call several tools in parallel, for example `get_total_sales(2025-08-01, 2025-08-31)` and `get_total_sales(2025-09-01, 2025-09-30)`. The server checks each tool input with Zod, runs the metric function, and sends all results back in one message. Bad dates go back to the model as tool errors, so it can correct them.
+4. `/api/ask` streams newline-delimited JSON events (`tool_call`, `tool_result`, `answer`, and so on). The UI shows each call (`get_refunds(2025-10-01, 2025-10-27) ✓`) and draws its card as soon as the result arrives.
+
+Model settings: `claude-opus-5-5` by default (override with `ANTHROPIC_MODEL`), effort `medium`, and the server-side refusal fallback (`fallbacks: "default"`). The loop stops after 8 tool rounds.
+
+## Project layout
+
+```
+data/store-order-history-2025-05-to-10.csv   source data (unmodified)
+src/lib/data.ts          CSV parsing + validation, cached per server process
+src/lib/dates.ts         range validation, presets (Last week / This month / …), "today"
+src/lib/metrics.ts       one function per metric + registry
+src/lib/agent.ts         Claude tool definitions + streaming tool-use loop
+src/app/api/metrics/[metric]/route.ts   GET one metric for an exact range
+src/app/api/ask/route.ts                POST a question → NDJSON event stream
+src/app/api/config/route.ts             dataset info + default "today"
+src/app/page.tsx         dashboard (range picker + overview cards)
+src/components/          MetricCard (KPI / bar / area / table), AskPanel
+tests/metrics.test.ts    rule + data tests against the real CSV
+```
+
+## Getting started
+
+Requirements: Node.js 20+ and npm.
+
+```bash
+git clone https://github.com/MohammedVep/merchant-analytics-dashboard.git
+cd merchant-analytics-dashboard
+npm install
+cp .env.example .env.local   # add ANTHROPIC_API_KEY to enable "Ask the dashboard"
+npm run dev                  # http://localhost:3000
+```
+
+The overview works without an API key. The Ask panel needs `ANTHROPIC_API_KEY`.
+
+### Environment variables
+
+| Variable | Required | Default | Purpose |
+|---|---|---|---|
+| `ANTHROPIC_API_KEY` | For Ask panel | – | Anthropic API key |
+| `ANTHROPIC_MODEL` | No | `claude-opus-5-5` | Model for the Ask panel |
+| `DASHBOARD_TODAY` | No | `2025-10-28` | The "today" that relative ranges resolve against (`YYYY-MM-DD` or `system`) |
+
+### Scripts
+
+| Command | What it does |
+|---|---|
+| `npm run dev` | Development server |
+| `npm run build` / `npm start` | Production build / server |
+| `npm test` | Runs the rule and data tests (`node:test` via `tsx`) |
+| `npm run lint` | ESLint |
+| `npm run typecheck` | Generates Next route types, then runs `tsc --noEmit` |
+
+## API
+
+### `GET /api/metrics/{metric}?start=YYYY-MM-DD&end=YYYY-MM-DD`
+
+Runs exactly one metric function.
+
+```bash
+curl "http://localhost:3000/api/metrics/refunds?start=2025-10-21&end=2025-10-27"
+```
+```json
+{"kind":"kpi","unit":"currency","value":866.15,"metric":"refunds","label":"Refunds",
+ "startDate":"2025-10-21","endDate":"2025-10-27","dateBasis":"return_date","rowsMatched":5,"notes":[]}
+```
+
+`400` for a bad or inverted range, `404` for an unknown metric.
+
+### `POST /api/ask`
+
+Body: `{ "question": "How did last week go?", "today": "2025-10-28" }` (`today` is optional). The response is an `application/x-ndjson` stream of events:
+
+```json
+{"type":"status","message":"Choosing metrics and date ranges…"}
+{"type":"tool_call","id":"toolu_…","metric":"total_sales","startDate":"2025-10-21","endDate":"2025-10-27"}
+{"type":"tool_result","id":"toolu_…","result":{ … }}
+{"type":"answer","text":"…"}
+{"type":"done"}
+```
+
+## Reference numbers (as of 2025-10-28)
+
+These are checked by `npm test` against the real CSV:
+
+| Range | Total sales | Orders | Refunds (by return date) | Returns |
+|---|---|---|---|---|
+| Last week, 2025-10-21 → 10-27 | $725.70 | 5 | $866.15 | 5 |
+| This month, 2025-10-01 → 10-27 | $2,261.25 | 13 | $994.94 | 6 |
+| Full export, 2025-05-01 → 10-31 | $3,098.35 | 20 | $1,116.94 | 8 |
+
+## Limitations
+
+- There is one static CSV and no live store connection. "Live" means the Ask panel streams tool calls and cards as they happen.
+- Amounts are in the CSV's currency and are shown as USD.
+- `is_repeat_customer` is used exactly as exported. Customer status is not recomputed.

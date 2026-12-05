@@ -1,0 +1,18 @@
+import { NextResponse } from "next/server";
+import { DATASET_COVERAGE, DATASET_NAME, loadOrders } from "@/lib/data";
+import { serverToday } from "@/lib/dates";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+export function GET() {
+  const rows = loadOrders();
+  return NextResponse.json({
+    today: serverToday(),
+    dataset: DATASET_NAME,
+    coverage: DATASET_COVERAGE,
+    rowCount: rows.length,
+    returnedRowCount: rows.filter((r) => r.returned).length,
+    aiEnabled: Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN),
+  });
+}
