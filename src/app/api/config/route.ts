@@ -13,6 +13,8 @@ export function GET() {
     coverage: DATASET_COVERAGE,
     rowCount: rows.length,
     returnedRowCount: rows.filter((r) => r.returned).length,
-    aiEnabled: Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN),
+    aiEnabled: Boolean(process.env.OPENROUTER_API_KEY || process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN),
+    // OpenRouter chat (/api/chat) is used when its key and model are set; otherwise the Anthropic route (/api/ask).
+    askEndpoint: process.env.OPENROUTER_API_KEY && process.env.OPENROUTER_MODEL ? "/api/chat" : "/api/ask",
   });
 }

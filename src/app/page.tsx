@@ -13,6 +13,7 @@ interface Config {
   rowCount: number;
   returnedRowCount: number;
   aiEnabled: boolean;
+  askEndpoint: "/api/chat" | "/api/ask";
 }
 
 /** The overview cards. Each one is a separate call to exactly one metric function. */
@@ -149,7 +150,7 @@ export default function Dashboard() {
         </div>
       )}
 
-      {config && today && <AskPanel today={today} aiEnabled={config.aiEnabled} />}
+      {config && today && <AskPanel today={today} aiEnabled={config.aiEnabled} endpoint={config.askEndpoint} />}
 
       <footer className="pb-4 text-xs text-[var(--text-secondary)]">
         Rules: “Last week” = 7 days ago → yesterday. “This month” = the 1st → yesterday. Every card is one metric function called with an exact start and end date.

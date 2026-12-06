@@ -8,20 +8,30 @@ import { MetricCard } from "./MetricCard";
 interface Call {
   id: string;
   name: string;
+  tool?: string;
   startDate?: string;
   endDate?: string;
   result?: MetricResult;
   error?: string;
 }
 
-const SUGGESTIONS = [
+const ANTHROPIC_SUGGESTIONS = [
   "How did last week go?",
   "What were refunds this month, and why were items returned?",
   "Compare total sales in August vs September 2025 by channel",
   "Which products sold best this month?",
 ];
 
-export function AskPanel({ today, aiEnabled }: { today: string; aiEnabled: boolean }) {
+const CHAT_SUGGESTIONS = [
+  "How were customer sales over back to school?",
+  "Are loyal customers coming back for back to school and Halloween?",
+  "Why are customers returning items this month?",
+  "Which items came back last week?",
+];
+
+export function AskPanel({ today, aiEnabled, endpoint = "/api/ask" }: { today: string; aiEnabled: boolean; endpoint?: "/api/chat" | "/api/ask" }) {
+  const isChat = endpoint === "/api/chat";
+  const SUGGESTIONS = isChat ? CHAT_SUGGESTIONS : ANTHROPIC_SUGGESTIONS;
   const [question, setQuestion] = useState("");
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
@@ -38,7 +48,7 @@ export function AskPanel({ today, aiEnabled }: { today: string; aiEnabled: boole
     setError(null);
     setStatus("Starting…");
     try {
-      const res = await fetch("/api/ask", {
+      const res = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ question: q, today }),
@@ -75,13 +85,16 @@ export function AskPanel({ today, aiEnabled }: { today: string; aiEnabled: boole
         setStatus(e.message);
         break;
       case "tool_call":
-        setCalls((cs) => [...cs, { id: e.id, name: e.metric, startDate: e.startDate, endDate: e.endDate }]);
+        setCalls((cs) => [...cs, { id: e.id, name: e.metric, tool: e.tool, startDate: e.startDate, endDate: e.endDate }]);
         break;
       case "tool_result":
         setCalls((cs) => cs.map((c) => (c.id === e.id ? { ...c, result: e.result } : c)));
         break;
       case "tool_error":
         setCalls((cs) => (cs.some((c) => c.id === e.id) ? cs.map((c) => (c.id === e.id ? { ...c, error: e.error } : c)) : [...cs, { id: e.id, name: e.metric, error: e.error }]));
+        break;
+      case "text_delta":
+        setAnswer((a) => (a ?? "") + e.text);
         break;
       case "answer":
         setAnswer(e.text);
@@ -97,13 +110,15 @@ export function AskPanel({ today, aiEnabled }: { today: string; aiEnabled: boole
       <div>
         <h2 className="text-base font-semibold">Ask the dashboard</h2>
         <p className="text-sm text-[var(--text-secondary)]">
-          Claude picks the metrics, calls one function per metric with an exact start and end date, and builds the cards below from the results. Relative dates resolve against today = <span className="font-mono">{today}</span>.
+          {isChat
+            ? "Ask about customer returns, customer sales or loyalty rates. The model makes one tool call with an exact start and end date, and the answer streams in."
+            : "Claude picks the metrics, calls one function per metric with an exact start and end date, and builds the cards below from the results."} Relative dates resolve against today = <span className="font-mono">{today}</span>.
         </p>
       </div>
 
       {!aiEnabled && (
         <p className="rounded-lg border border-[var(--border)] bg-[var(--hover)] p-3 text-sm">
-          Set <code className="font-mono">ANTHROPIC_API_KEY</code> in <code className="font-mono">.env.local</code> and restart to enable questions. The overview above works without it.
+          Set <code className="font-mono">OPENROUTER_API_KEY</code> and <code className="font-mono">OPENROUTER_MODEL</code> (or <code className="font-mono">ANTHROPIC_API_KEY</code>) in <code className="font-mono">.env</code> and restart to enable questions. The overview above works without it.
         </p>
       )}
 
@@ -140,7 +155,7 @@ export function AskPanel({ today, aiEnabled }: { today: string; aiEnabled: boole
         <ol className="flex flex-wrap gap-2 text-xs">
           {calls.map((c) => (
             <li key={c.id} className="rounded-md border border-[var(--border)] px-2 py-1 font-mono">
-              get_{c.name}({c.startDate ?? "?"}, {c.endDate ?? "?"}){c.error ? ` ✕ ${c.error}` : c.result ? " ✓" : " …"}
+              {c.tool ?? `get_${c.name}`}({c.startDate ?? "?"}, {c.endDate ?? "?"}){c.error ? ` ✕ ${c.error}` : c.result ? " ✓" : " …"}
             </li>
           ))}
         </ol>

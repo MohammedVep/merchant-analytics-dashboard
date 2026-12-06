@@ -3,7 +3,8 @@
 A live, generative analytics dashboard for a single store, built with **Next.js 16 (App Router) + TypeScript**.
 
 - **Overview**: pick a date range (Yesterday, Last week, This month, Last month, the full export, or custom) and every card loads from its own metric function.
-- **Ask the dashboard**: type a question in plain English. Claude decides which metrics it needs and calls **one tool per metric, each with an exact `start_date` and `end_date`**. The results stream back and appear as cards while it works, followed by a short written answer that uses only numbers the tools returned.
+- **Merchant chat (OpenRouter)**: ask about **customer returns**, **customer sales** or **loyalty rates**. The OpenRouter model from `.env` makes **exactly one tool call** with an exact `start_date` and `end_date`, then streams its answer. See [Merchant chat over OpenRouter](#merchant-chat-over-openrouter).
+- **Ask the dashboard (Anthropic)**: used when OpenRouter is not configured. Type a question in plain English. Claude decides which metrics it needs and calls **one tool per metric, each with an exact `start_date` and `end_date`**. The results stream back and appear as cards while it works, followed by a short written answer that uses only numbers the tools returned.
 
 The only data source is **Store Order History, May to October 2025** (`data/store-order-history-2025-05-to-10.csv`). It is a byte-for-byte copy of the original export (SHA-256 `d9a3972b479af93a8c9a359f833c2f2fb6913ff07899495105c7a0ecd93dbb05`). Returned rows are kept. No rows are generated, sampled, or filled in.
 
@@ -92,6 +93,82 @@ Every result includes the exact `startDate`/`endDate` used, its `dateBasis`, how
 
 Model settings: `claude-opus-5-5` by default (override with `ANTHROPIC_MODEL`), effort `medium`, and the server-side refusal fallback (`fallbacks: "default"`). The loop stops after 8 tool rounds.
 
+## Merchant chat over OpenRouter
+
+`POST /api/chat` is a streaming chat route that connects the OpenRouter model and API key in `.env` to the metric functions. It is built for merchants planning the **back to school** and **Halloween** seasons.
+
+### Tools
+
+The model sees five tools in three groups. Each one runs an existing metric function and takes only `{ start_date, end_date }`:
+
+| Group | Tool | Metric function | Gives back |
+|---|---|---|---|
+| **Customer returns** | `customer_returns` | `getReturns` | Returned items and units, by return date |
+| | `customer_returns_by_reason` | `getReturnsByReason` | Returned items per reason, with $ refunded, by return date |
+| | `customer_returned_items` | `getReturnedItems` | One row per returned item (product, variant, reason, refund) |
+| **Customer sales** | `customer_sales` | `getNetSales` | Net sales: total sales (by order date) − refunds (by return date) |
+| **Loyalty rates** | `loyalty_rates` | `getCustomerMix` | First-time vs repeat-customer orders, plus the **loyalty rate** (repeat orders ÷ all orders, %) |
+
+### One tool call per question
+
+Every question makes **at most one** tool call:
+
+1. The first request offers the tools with `parallel_tool_calls: false`. The system prompt tells the model to pick one tool and one date range.
+2. If the model still asks for more than one call, the server runs only the first one and reports the rest as skipped (`tool_error`).
+3. The second request sends the tool result back with `tool_choice: "none"`, so the model can only write the answer. That answer streams as `text_delta` events.
+
+If no tool fits the question (for example ad spend or ROAS), the model makes no call and says the data can't answer it.
+
+### Dates
+
+The user message gives the model today, yesterday and the date 7 days ago, so relative ranges are exact. With the default today of `2025-10-28`:
+
+| Merchant says | Start | End |
+|---|---|---|
+| Last week (7 days ago to yesterday) | 2025-10-21 | 2025-10-27 |
+| Last X days | today − X | yesterday |
+| This month | 2025-10-01 | 2025-10-27 |
+| Back to school | 2025-07-15 | 2025-09-06 |
+| Halloween | 2025-10-01 | 2025-10-31 |
+| Back to school and Halloween | 2025-07-01 | 2025-10-31 |
+
+### Examples
+
+These are real responses from the route, with today = 2025-10-28:
+
+| Question | Tool call | Answer (short) |
+|---|---|---|
+| How are the sales of backpacks over back to school season? | `customer_sales(2025-07-15, 2025-09-06)` | Store-wide net sales were $220 ($220 sales, $0 refunds). The store's data has no backpack sales. |
+| Are loyal customers returning for back to school and Halloween? | `loyalty_rates(2025-07-01, 2025-10-31)` | 7 repeat-customer orders and 10 first-time orders: a 41.2% loyalty rate. |
+| Which items came back last week? | `customer_returned_items(2025-10-21, 2025-10-27)` | 5 items came back. 3 were Alpine Down Parkas (two sizing, one defective). |
+
+`getNetSales` covers the whole store and can't be filtered to one product. The system prompt lists the store's real products, so when a merchant asks about something the store doesn't sell (like backpacks), the model gives the store-wide number and says that product isn't in the data.
+
+### Stream format
+
+`POST /api/chat` with body `{ "question": "...", "today": "2025-10-28" }` (`today` is optional). The response is an `application/x-ndjson` stream:
+
+```json
+{"type":"status","message":"Choosing one metric and date range…"}
+{"type":"tool_call","id":"…","metric":"customer_mix","tool":"loyalty_rates","startDate":"2025-07-01","endDate":"2025-10-31"}
+{"type":"tool_result","id":"…","result":{ … }}
+{"type":"status","message":"Writing the answer…"}
+{"type":"text_delta","text":"For 2025-07-01 through "}
+{"type":"text_delta","text":"2025-10-31, repeat customers…"}
+{"type":"answer","text":"…full answer…"}
+{"type":"done"}
+```
+
+```bash
+curl -N -X POST http://localhost:3000/api/chat \
+  -H "Content-Type: application/json" \
+  -d '{"question":"Are loyal customers returning for back to school and Halloween?"}'
+```
+
+The route returns `503` if `OPENROUTER_API_KEY` or `OPENROUTER_MODEL` is missing. OpenRouter 401, 402 and 429 errors are shown in plain words. When both are set, the dashboard's Ask panel uses `/api/chat` and shows the answer as it streams in.
+
+Code: `src/lib/chat.ts` (tools, prompt, SSE parsing, one-call loop) and `src/app/api/chat/route.ts`. Tests: `tests/chat.test.ts` uses a fake OpenRouter stream, so it needs no API key.
+
 ## Project layout
 
 ```
@@ -100,12 +177,15 @@ src/lib/data.ts          CSV parsing + validation, cached per server process
 src/lib/dates.ts         range validation, presets (Last week / This month / …), "today"
 src/lib/metrics.ts       one function per metric + registry
 src/lib/agent.ts         Claude tool definitions + streaming tool-use loop
+src/lib/chat.ts          OpenRouter merchant chat: 5 tools, one tool call per question
 src/app/api/metrics/[metric]/route.ts   GET one metric for an exact range
-src/app/api/ask/route.ts                POST a question → NDJSON event stream
+src/app/api/ask/route.ts                POST a question → NDJSON event stream (Anthropic)
+src/app/api/chat/route.ts               POST a question → NDJSON event stream (OpenRouter)
 src/app/api/config/route.ts             dataset info + default "today"
 src/app/page.tsx         dashboard (range picker + overview cards)
 src/components/          MetricCard (KPI / bar / area / table), AskPanel
 tests/metrics.test.ts    rule + data tests against the real CSV
+tests/chat.test.ts       OpenRouter chat tests (fake stream, no key needed)
 ```
 
 ## Getting started
@@ -116,17 +196,19 @@ Requirements: Node.js 20+ and npm.
 git clone https://github.com/MohammedVep/merchant-analytics-dashboard.git
 cd merchant-analytics-dashboard
 npm install
-cp .env.example .env.local   # add ANTHROPIC_API_KEY to enable "Ask the dashboard"
+cp .env.example .env         # add OPENROUTER_API_KEY and OPENROUTER_MODEL
 npm run dev                  # http://localhost:3000
 ```
 
-The overview works without an API key. The Ask panel needs `ANTHROPIC_API_KEY`.
+The overview works without an API key. The chat needs `OPENROUTER_API_KEY` and `OPENROUTER_MODEL` (or `ANTHROPIC_API_KEY` for the Anthropic route). `.env` is git-ignored and is never committed.
 
 ### Environment variables
 
 | Variable | Required | Default | Purpose |
 |---|---|---|---|
-| `ANTHROPIC_API_KEY` | For Ask panel | – | Anthropic API key |
+| `OPENROUTER_API_KEY` | For merchant chat | – | OpenRouter API key used by `/api/chat` |
+| `OPENROUTER_MODEL` | For merchant chat | – | OpenRouter model ID, e.g. `anthropic/claude-sonnet-5.5` |
+| `ANTHROPIC_API_KEY` | For `/api/ask` | – | Anthropic API key (used only when OpenRouter isn't set) |
 | `ANTHROPIC_MODEL` | No | `claude-opus-5-5` | Model for the Ask panel |
 | `DASHBOARD_TODAY` | No | `2025-10-28` | The "today" that relative ranges resolve against (`YYYY-MM-DD` or `system`) |
 
@@ -180,6 +262,8 @@ These are checked by `npm test` against the real CSV:
 
 ## Limitations
 
+- The merchant chat makes one tool call per question, so a two-period comparison (for example August vs September) needs two questions.
+- Customer sales and loyalty rates are store-wide; there's no product or category filter. Loyalty rates count orders, not people, so the chat can't say who ordered twice, 4 times and so on.
 - There is one static CSV and no live store connection. "Live" means the Ask panel streams tool calls and cards as they happen.
 - Amounts are in the CSV's currency and are shown as USD.
 - `is_repeat_customer` is used exactly as exported. Customer status is not recomputed.

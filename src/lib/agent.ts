@@ -7,9 +7,10 @@ import { METRIC_NAMES, METRICS, runMetric, type MetricName, type MetricResult } 
 /** Events streamed to the browser as newline-delimited JSON. */
 export type AskEvent =
   | { type: "status"; message: string }
-  | { type: "tool_call"; id: string; metric: MetricName; startDate: string; endDate: string }
+  | { type: "tool_call"; id: string; metric: MetricName; tool?: string; startDate: string; endDate: string }
   | { type: "tool_result"; id: string; result: MetricResult }
   | { type: "tool_error"; id: string; metric: string; error: string }
+  | { type: "text_delta"; text: string }
   | { type: "answer"; text: string }
   | { type: "error"; error: string }
   | { type: "done" };
