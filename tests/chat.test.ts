@@ -70,7 +70,7 @@ test("back to school net sales: one call, real numbers, streamed answer", async 
 
   const calls = events.filter((e) => e.type === "tool_call");
   assert.equal(calls.length, 1);
-  assert.deepEqual(calls[0], { type: "tool_call", id: "call_1", metric: "net_sales", tool: "customer_sales", startDate: "2025-07-15", endDate: "2025-09-06" });
+  assert.deepEqual(calls[0], { type: "tool_call", id: "call_1", metric: "net_sales", tool: "customer_sales", chart: undefined, label: "Net sales", startDate: "2025-07-15", endDate: "2025-09-06" });
   const result = events.find((e) => e.type === "tool_result");
   assert.ok(result && result.type === "tool_result" && result.result.metric === "net_sales");
 

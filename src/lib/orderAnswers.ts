@@ -1,0 +1,107 @@
+import type { AskEvent } from "./agent";
+import { catalog, runOneToolChat, type ChartType, type ChatOptions, type ToolDef, type ToolSet } from "./chat";
+import { DATASET_COVERAGE, DATASET_NAME } from "./data";
+import type { MetricName } from "./metrics";
+
+/**
+ * Tools for the /ask-about-orders chat page. Each tool runs one metric function
+ * over the order spreadsheet and is drawn as one chart type.
+ */
+export const ORDER_TOOLS = {
+  sales: {
+    metric: "weekly_sales",
+    chart: "bar",
+    description: "Sales: total sales in dollars for orders placed from start_date to end_date, one bar per 7-day week. Use for \"sales\", \"revenue\", \"sales by week last X weeks\".",
+  },
+  daily_sales: {
+    metric: "daily_sales",
+    chart: "line",
+    description: "Daily sales: total sales per day (by order date) as a line. Use for \"sales per day\", \"sales trend\", \"is it slowing\".",
+  },
+  gross_sales: {
+    metric: "daily_gross_sales",
+    chart: "line",
+    description: "Gross sales: quantity × price before discounts and returns, per day, as a line.",
+  },
+  net_sales: {
+    metric: "daily_net_sales",
+    chart: "line",
+    description: "Net sales: sales by order date minus refunds by return date, per day, as a line.",
+  },
+  sales_by_category: {
+    metric: "sales_by_category",
+    chart: "bar",
+    description: "Sales by category: total sales per product category for orders placed in the range.",
+  },
+  sales_by_channel: {
+    metric: "sales_by_channel",
+    chart: "bar",
+    description: "Sales by channel: total sales per sales channel (online store, POS and so on) for orders placed in the range.",
+  },
+  units_sold: {
+    metric: "units_sold",
+    chart: "card",
+    description: "Units sold: one number, total units on items ordered in the range.",
+  },
+  orders: {
+    metric: "daily_orders",
+    chart: "line",
+    description: "Orders: number of orders placed (processed) per day, as a line. Use for \"how many orders\", \"orders per day\".",
+  },
+  loyalty: {
+    metric: "customer_mix",
+    chart: "bar",
+    description: "Loyalty / customer mix: orders from first-time vs repeat customers, plus the loyalty rate (repeat orders ÷ all orders). Use for \"repeat customers\", \"loyal customers\", \"customer mix\".",
+  },
+  fulfillment_status: {
+    metric: "fulfillment_by_order",
+    chart: "table",
+    description: "Fulfillment status: a table, one row per item ordered in the range, with its fulfillment status. Use for \"what's shipped\", \"unfulfilled orders\", \"fulfillment status\".",
+  },
+  returns: {
+    metric: "daily_returns",
+    chart: "line",
+    description: "Returns: items sent back per return date, as a line. Use for \"how are returns doing\", \"returns over time\", \"when did things come back\".",
+  },
+  returned_by_category: {
+    metric: "returns_by_category",
+    chart: "bar",
+    description: "Returned items by product category, by return date, with dollars refunded. Use for \"show returns by product\", \"what got returned\", \"most returned\", \"returns by category\".",
+  },
+  returns_by_reason: {
+    metric: "returns_by_reason",
+    chart: "bar",
+    description: "Returns by reason: items sent back grouped by why (sizing, damaged and so on), by return date. Use for \"why are things coming back\".",
+  },
+} as const satisfies Record<string, ToolDef & { metric: MetricName; chart: ChartType }>;
+
+export type OrderToolName = keyof typeof ORDER_TOOLS;
+
+export function orderAnswersPrompt(): string {
+  return `You answer a store owner's questions about their orders with one chart. The only data is the order spreadsheet "${DATASET_NAME}" (${DATASET_COVERAGE.start} to ${DATASET_COVERAGE.end}).
+Products in the data by category: ${catalog()}.
+
+Rules:
+- Make exactly ONE tool call per question, with one exact start_date and end_date. The tool's result is shown to the merchant as a chart, so pick the tool whose chart answers the question. Never call two tools.
+- If the merchant names no dates, use the whole spreadsheet: ${DATASET_COVERAGE.start} to ${DATASET_COVERAGE.end}.
+- "Show returns by product" or "most returned products": use returned_by_category (returns are charted by product category).
+- If no tool fits (for example ad spend or ROAS), make no call and say the spreadsheet can't answer it.
+- Every number you state must come from the tool result. Never estimate or invent numbers.
+- Turn the merchant's words into exact dates against the "today" in the message. Never include today itself:
+  - "Yesterday" = today − 1 day. "Last week" = 7 days ago through yesterday. "Last X days" = today − X through yesterday.
+  - "Last X weeks" = today − 7×X through yesterday.
+  - "This month" = the 1st of this month through yesterday. "Last month" = the 1st through the last day of last month.
+  - A named month = its 1st through its last day, in 2025 unless stated.
+  - "Back to school" = 2025-07-15 through 2025-09-06. "Halloween" = 2025-10-01 through 2025-10-31.
+  - "Back to school and Halloween" together = 2025-07-01 through 2025-10-31.
+- Sales and orders count by the day the order was placed. Returns count by the day they came back; say so when you mention returns.
+- If a range goes outside ${DATASET_COVERAGE.start} to ${DATASET_COVERAGE.end}, say the spreadsheet has nothing there.
+
+The chart appears under your reply, so don't list every value. Reply in 2-4 short sentences of plain words: the exact dates you used, the headline numbers, and what stands out.`;
+}
+
+export const ORDER_ANSWERS: ToolSet = { tools: ORDER_TOOLS, systemPrompt: orderAnswersPrompt };
+
+export function askAboutOrders(question: string, today: string, opts: ChatOptions = {}): AsyncGenerator<AskEvent> {
+  return runOneToolChat(question, today, ORDER_ANSWERS, opts);
+}

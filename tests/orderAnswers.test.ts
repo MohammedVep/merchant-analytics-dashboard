@@ -1,0 +1,115 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { AskEvent } from "../src/lib/agent";
+import * as m from "../src/lib/metrics";
+import { askAboutOrders, ORDER_TOOLS } from "../src/lib/orderAnswers";
+
+const FULL = ["2025-05-01", "2025-10-31"] as const;
+const OCT = ["2025-10-01", "2025-10-27"] as const;
+const total = (r: m.TimeseriesResult) => Math.round(r.points.reduce((a, p) => a + p.value, 0) * 100) / 100;
+
+test("each tool runs the agreed metric and chart type", () => {
+  const expected: Record<string, [string, string]> = {
+    sales: ["weekly_sales", "bar"],
+    daily_sales: ["daily_sales", "line"],
+    gross_sales: ["daily_gross_sales", "line"],
+    net_sales: ["daily_net_sales", "line"],
+    sales_by_category: ["sales_by_category", "bar"],
+    sales_by_channel: ["sales_by_channel", "bar"],
+    units_sold: ["units_sold", "card"],
+    orders: ["daily_orders", "line"],
+    loyalty: ["customer_mix", "bar"],
+    fulfillment_status: ["fulfillment_by_order", "table"],
+    returns: ["daily_returns", "line"],
+    returned_by_category: ["returns_by_category", "bar"],
+    returns_by_reason: ["returns_by_reason", "bar"],
+  };
+  assert.deepEqual(Object.fromEntries(Object.entries(ORDER_TOOLS).map(([k, v]) => [k, [v.metric, v.chart]])), expected);
+});
+
+test("each chart type gets the result shape it can draw", () => {
+  const kindFor = { bar: "breakdown", line: "timeseries", card: "kpi", table: "table" } as const;
+  for (const [name, def] of Object.entries(ORDER_TOOLS)) {
+    assert.equal(m.runMetric(def.metric, ...FULL).kind, kindFor[def.chart], name);
+  }
+});
+
+test("per-day lines add up to the existing totals", () => {
+  for (const [s, e] of [FULL, OCT]) {
+    assert.equal(total(m.getDailyGrossSales(s, e)), m.getGrossSales(s, e).value);
+    assert.equal(total(m.getDailyNetSales(s, e)), m.getNetSales(s, e).value);
+    assert.equal(total(m.getDailyOrders(s, e)), m.getOrderCount(s, e).value);
+    assert.equal(total(m.getDailyReturns(s, e)), m.getReturns(s, e).value);
+  }
+  // One point per calendar day, zeros included.
+  assert.equal(m.getDailyOrders(...OCT).points.length, 27);
+});
+
+test("weekly sales bars add up to total sales, weeks counted from the start date", () => {
+  const w = m.getWeeklySales(...OCT);
+  assert.equal(w.rows.length, 4);
+  assert.equal(w.rows[0].label, "2025-10-01 to 2025-10-07");
+  assert.equal(w.rows[3].label, "2025-10-22 to 2025-10-27");
+  const sum = Math.round(w.rows.reduce((a, r) => a + r.value, 0) * 100) / 100;
+  assert.equal(sum, m.getTotalSales(...OCT).value);
+});
+
+test("returns by category uses return date and adds up to returns", () => {
+  const r = m.getReturnsByCategory(...FULL);
+  assert.equal(r.rows.reduce((a, x) => a + x.value, 0), m.getReturns(...FULL).value);
+  assert.deepEqual(r.rows[0], { label: "Outerwear", value: 6, secondary: r.rows[0].secondary });
+  // #1188 (Outerwear) ordered in May, returned 2025-07-08: counted in July, not May.
+  assert.equal(m.getReturnsByCategory("2025-05-01", "2025-05-31").rows.length, 0);
+  assert.deepEqual(m.getReturnsByCategory("2025-07-01", "2025-07-31").rows.map((x) => x.label), ["Outerwear"]);
+});
+
+test("fulfillment table has one row per line item ordered in range", () => {
+  const t = m.getFulfillmentByOrder(...FULL);
+  assert.equal(t.rows.length, 28);
+  assert.deepEqual(t.columns, ["Order date", "Order", "Product", "Variant", "Qty", "Status"]);
+  assert.equal(t.rows[0][1], "#1047");
+});
+
+test("the chat page stream carries the chart type with the result", async () => {
+  const bodies: { tools: { function: { name: string } }[] }[] = [];
+  const replies = [
+    [{ choices: [{ delta: { tool_calls: [{ index: 0, id: "c1", function: { name: "returned_by_category", arguments: '{"start_date":"2025-05-01","end_date":"2025-10-31"}' } }] } }] }],
+    [{ choices: [{ delta: { content: "Outerwear had the most returns." } }] }],
+  ];
+  const fetchImpl = (async (_u: unknown, init?: RequestInit) => {
+    bodies.push(JSON.parse(String(init?.body)));
+    const chunks = replies.shift()!;
+    const text = [...chunks.map((c) => `data: ${JSON.stringify(c)}`), "data: [DONE]", ""].join("\n\n");
+    return new Response(new TextEncoder().encode(text));
+  }) as typeof fetch;
+
+  const events: AskEvent[] = [];
+  for await (const e of askAboutOrders("show returns by product", "2025-10-28", { apiKey: "k", model: "m", fetchImpl })) events.push(e);
+
+  assert.equal(bodies[0].tools.length, Object.keys(ORDER_TOOLS).length);
+  const result = events.find((e) => e.type === "tool_result");
+  assert.ok(result && result.type === "tool_result");
+  assert.equal(result.chart, "bar");
+  assert.equal(result.result.metric, "returns_by_category");
+  assert.equal(events.filter((e) => e.type === "tool_call").length, 1);
+});
+
+test("tool_call tells the page which chart is coming, before the result", async () => {
+  const replies = [
+    [{ choices: [{ delta: { tool_calls: [{ index: 0, id: "c1", function: { name: "orders", arguments: '{"start_date":"2025-10-01","end_date":"2025-10-27"}' } }] } }] }],
+    [{ choices: [{ delta: { content: "13 orders." } }] }],
+  ];
+  const fetchImpl = (async () => {
+    const text = [...replies.shift()!.map((c) => `data: ${JSON.stringify(c)}`), "data: [DONE]", ""].join("\n\n");
+    return new Response(new TextEncoder().encode(text));
+  }) as typeof fetch;
+  const events: AskEvent[] = [];
+  for await (const e of askAboutOrders("orders per day this month", "2025-10-28", { apiKey: "k", model: "m", fetchImpl })) events.push(e);
+  const callAt = events.findIndex((e) => e.type === "tool_call");
+  const resultAt = events.findIndex((e) => e.type === "tool_result");
+  assert.ok(callAt >= 0 && callAt < resultAt);
+  const call = events[callAt];
+  assert.ok(call.type === "tool_call");
+  assert.equal(call.chart, "line");
+  assert.equal(call.label, "Orders per day");
+});

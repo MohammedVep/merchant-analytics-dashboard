@@ -3,6 +3,7 @@
 A live, generative analytics dashboard for a single store, built with **Next.js 16 (App Router) + TypeScript**.
 
 - **Overview**: pick a date range (Yesterday, Last week, This month, Last month, the full export, or custom) and every card loads from its own metric function.
+- **Ask about orders** (`/ask-about-orders`): a chat page where a merchant types a question about their orders and gets a short answer plus **one chart** (bar, line, metric card or table). See [Ask about orders](#ask-about-orders-chat-page).
 - **Merchant chat (OpenRouter)**: ask about **customer returns**, **customer sales** or **loyalty rates**. The OpenRouter model from `.env` makes **exactly one tool call** with an exact `start_date` and `end_date`, then streams its answer. See [Merchant chat over OpenRouter](#merchant-chat-over-openrouter).
 - **Ask the dashboard (Anthropic)**: used when OpenRouter is not configured. Type a question in plain English. Claude decides which metrics it needs and calls **one tool per metric, each with an exact `start_date` and `end_date`**. The results stream back and appear as cards while it works, followed by a short written answer that uses only numbers the tools returned.
 
@@ -79,6 +80,13 @@ Each metric is a separate function in `src/lib/metrics.ts` with the signature `(
 | `returns` | `getReturns` | returned line items (+ units) | **return date** |
 | `returns_by_reason` | `getReturnsByReason` | returned line items by reason (+ $ refunded) | **return date** |
 | `returned_items` | `getReturnedItems` | row-level list of returns | **return date** |
+| `weekly_sales` | `getWeeklySales` | total sales per 7-day week from the start date | order date |
+| `daily_gross_sales` | `getDailyGrossSales` | gross sales per day | order date |
+| `daily_net_sales` | `getDailyNetSales` | sales per order date − refunds per return date | order + return date |
+| `daily_orders` | `getDailyOrders` | distinct orders placed per day | order date |
+| `daily_returns` | `getDailyReturns` | returned line items per day | **return date** |
+| `returns_by_category` | `getReturnsByCategory` | returned line items by product category (+ $ refunded) | **return date** |
+| `fulfillment_by_order` | `getFulfillmentByOrder` | one row per line item with its fulfillment status | order date |
 
 Every result includes the exact `startDate`/`endDate` used, its `dateBasis`, how many CSV rows matched, and any coverage notes.
 
@@ -92,6 +100,72 @@ Every result includes the exact `startDate`/`endDate` used, its `dateBasis`, how
 4. `/api/ask` streams newline-delimited JSON events (`tool_call`, `tool_result`, `answer`, and so on). The UI shows each call (`get_refunds(2025-10-01, 2025-10-27) ✓`) and draws its card as soon as the result arrives.
 
 Model settings: `claude-opus-5-5` by default (override with `ANTHROPIC_MODEL`), effort `medium`, and the server-side refusal fallback (`fallbacks: "default"`). The loop stops after 8 tool rounds.
+
+## Ask about orders (chat page)
+
+Open **`/ask-about-orders`** (or click **Ask about orders →** on the dashboard). Type a question about your orders. The OpenRouter model from `.env` picks **one tool** and one exact start and end date. The page then streams a short answer and draws the result as a chart.
+
+Every number comes from the order spreadsheet, `data/store-order-history-2025-05-to-10.csv`. It is a byte-for-byte copy of `Store Order History, May to October 2025.csv` (same SHA-256). Nothing is estimated or generated.
+
+### Loading state
+
+As soon as a question is sent, a box appears **where the chart will go**. It uses the same card as the chart, at about the chart's height, and says **"Getting your chart ready…"**. When the chart is ready, it **replaces that box in exactly the same spot**, and the loading message is gone. The chart sits directly under the question. The tool call and the written answer appear **below** the chart, so the chart doesn't move while text streams in. If the question has no chart (for example ROAS), the box goes away and only the reply is shown.
+
+| While loading | Finished chart (same spot) |
+|---|---|
+| ![Sales by week: getting your chart ready](docs/screenshots/sales-by-week-loading.png) | ![Sales by week: bar chart](docs/screenshots/sales-by-week-chart.png) |
+| ![Orders per day: getting your chart ready](docs/screenshots/orders-per-day-loading.png) | ![Orders per day: line chart](docs/screenshots/orders-per-day-chart.png) |
+| ![Returns by product: getting your chart ready (dark mode)](docs/screenshots/returns-by-product-loading.png) | ![Returns by product category: bar chart (dark mode)](docs/screenshots/returns-by-product-chart.png) |
+
+These are real screenshots of `/ask-about-orders` (today = 2025-10-28). In all three, the chart's card starts at the same position as the loading box (180px from the top of the page).
+
+### Which chart each answer uses
+
+| Merchant asks about | Tool | Metric function | Chart | Why this chart |
+|---|---|---|---|---|
+| Sales | `sales` | `getWeeklySales` | **Bar** | One bar per week makes it easy to compare weeks side by side ("sales by week last 8 weeks"). |
+| Daily sales | `daily_sales` | `getDailySales` | **Line** | A line shows the day-to-day trend, like whether sales are slowing. |
+| Gross sales | `gross_sales` | `getDailyGrossSales` | **Line** | Gross sales is a running series over time, so a line shows how it moves. |
+| Net sales | `net_sales` | `getDailyNetSales` | **Line** | A line shows when refunds pull a day below zero. |
+| Sales by category | `sales_by_category` | `getSalesByCategory` | **Bar** | Categories have no order in time, so sorted bars show which earns most. |
+| Sales by channel | `sales_by_channel` | `getSalesByChannel` | **Bar** | Bars compare channels (online, POS and so on) at a glance. |
+| Units sold | `units_sold` | `getUnitsSold` | **Metric card** | The answer is one number, so a big number reads faster than a chart. |
+| Orders | `orders` | `getDailyOrders` | **Line** | Orders processed per day is a time series, so a line shows busy and quiet days. |
+| Loyalty / customer mix | `loyalty` | `getCustomerMix` | **Bar** | Two bars (first-time vs repeat orders) show the loyalty split directly. |
+| Fulfillment status | `fulfillment_status` | `getFulfillmentByOrder` | **Table** | Merchants act on specific orders, so each item gets its own row with its status. |
+| Returns | `returns` | `getDailyReturns` | **Line** | Returns by return date over time show when items came back. |
+| Returned items / returns by product | `returned_by_category` | `getReturnsByCategory` | **Bar** | Bars per product category show what gets returned most. |
+| Returns by reason | `returns_by_reason` | `getReturnsByReason` | **Bar** | Bars per reason show why items come back (sizing, defects and so on). |
+
+"Show returns by product" charts the **number of returns by product category**.
+
+Every bar and line chart has a hover tooltip and a **Show as table** toggle with the exact values. Line charts show the total above the chart. Every chart says which date it counts by (order date or return date) and how many spreadsheet rows matched.
+
+### Rules
+
+- **One tool call per question**, the same as `/api/chat`. Extra calls are dropped, and the answer is written with `tool_choice: "none"`.
+- Dates: last week = 7 days ago through yesterday; last X days / last X weeks end yesterday; back to school = 2025-07-15 → 2025-09-06; Halloween = 2025-10-01 → 2025-10-31; both together = 2025-07-01 → 2025-10-31. With no dates, the whole spreadsheet is used (2025-05-01 → 2025-10-31).
+- Questions the spreadsheet can't answer (ad spend, ROAS) get no chart and a plain "can't answer" reply.
+
+### Examples (real responses, today = 2025-10-28)
+
+| Question | Tool call | Chart |
+|---|---|---|
+| Sales by week for the last 8 weeks | `sales(2025-09-02, 2025-10-27)` | Bar: 8 weeks, $725.70 in the latest week |
+| How many orders did we process per day in October? | `orders(2025-10-01, 2025-10-31)` | Line: 13 orders, at most 1 per day |
+| Show returns by product | `returned_by_category(2025-05-01, 2025-10-31)` | Bar: Outerwear 6 of 8 returns |
+| Why are customers returning items? | `returns_by_reason(2025-05-01, 2025-10-31)` | Bar: sizing (too large + too small) leads |
+| Which orders are still unfulfilled? | `fulfillment_status(2025-05-01, 2025-10-31)` | Table: #2917, #2988, #3149 unfulfilled |
+| How many units did we sell last week? | `units_sold(2025-10-21, 2025-10-27)` | Metric card: 9 |
+| How is net sales trending this month? | `net_sales(2025-10-01, 2025-10-27)` | Line: $1,266.31 total, 4 negative days |
+
+A link like `/ask-about-orders?q=Show%20returns%20by%20product` asks that question when the page opens.
+
+### API
+
+`POST /api/ask-about-orders` with `{ "question": "...", "today": "2025-10-28" }` (`today` is optional). It streams the same NDJSON events as `/api/chat`. Each `tool_result` also carries `"chart": "bar" | "line" | "card" | "table"`.
+
+Code: `src/app/ask-about-orders/page.tsx` (page), `src/components/OrderChart.tsx` (charts), `src/lib/orderAnswers.ts` (tools, chart types, prompt), `src/app/api/ask-about-orders/route.ts`. Tests: `tests/orderAnswers.test.ts`.
 
 ## Merchant chat over OpenRouter
 
@@ -177,15 +251,20 @@ src/lib/data.ts          CSV parsing + validation, cached per server process
 src/lib/dates.ts         range validation, presets (Last week / This month / …), "today"
 src/lib/metrics.ts       one function per metric + registry
 src/lib/agent.ts         Claude tool definitions + streaming tool-use loop
-src/lib/chat.ts          OpenRouter merchant chat: 5 tools, one tool call per question
+src/lib/chat.ts          OpenRouter chat loop (one tool call per question) + merchant chat tools
+src/lib/orderAnswers.ts  /ask-about-orders tools, chart type per tool, prompt
+src/lib/chatRoute.ts     shared NDJSON streaming handler for the OpenRouter routes
 src/app/api/metrics/[metric]/route.ts   GET one metric for an exact range
 src/app/api/ask/route.ts                POST a question → NDJSON event stream (Anthropic)
 src/app/api/chat/route.ts               POST a question → NDJSON event stream (OpenRouter)
+src/app/api/ask-about-orders/route.ts   POST a question → NDJSON stream with chart types
+src/app/ask-about-orders/page.tsx       "Ask about orders" chat page
 src/app/api/config/route.ts             dataset info + default "today"
 src/app/page.tsx         dashboard (range picker + overview cards)
-src/components/          MetricCard (KPI / bar / area / table), AskPanel
+src/components/          MetricCard (KPI / bar / area / table), AskPanel, OrderChart (bar / line / card / table)
 tests/metrics.test.ts    rule + data tests against the real CSV
 tests/chat.test.ts       OpenRouter chat tests (fake stream, no key needed)
+tests/orderAnswers.test.ts  chart mapping + new metric totals + chart page stream
 ```
 
 ## Getting started

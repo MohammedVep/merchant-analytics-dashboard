@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { AskEvent } from "./agent";
 import { DATASET_COVERAGE, DATASET_NAME, loadOrders } from "./data";
 import { addDays, DateRangeError } from "./dates";
-import { runMetric, type MetricName, type MetricResult } from "./metrics";
+import { METRICS, runMetric, type MetricName, type MetricResult } from "./metrics";
 
 /**
  * Streaming merchant chat over OpenRouter (OpenAI-compatible Chat Completions).
@@ -54,12 +54,30 @@ export const CHAT_TOOLS = {
 export type ChatToolName = keyof typeof CHAT_TOOLS;
 export const CHAT_TOOL_NAMES = Object.keys(CHAT_TOOLS) as ChatToolName[];
 
+/** A set of tools for one chat: each tool runs one metric function. */
+export type ChartType = "bar" | "line" | "card" | "table";
+export interface ToolDef {
+  metric: MetricName;
+  description: string;
+  group?: string;
+  chart?: ChartType;
+}
+export interface ToolSet {
+  tools: Record<string, ToolDef>;
+  systemPrompt: () => string;
+}
+
 /** OpenAI-format tool definitions sent to OpenRouter. */
-export const OPENROUTER_TOOLS = CHAT_TOOL_NAMES.map((name) => ({
+export function toOpenRouterTools(tools: Record<string, ToolDef>) {
+  return Object.keys(tools).map((name) => toolDefinition(name, tools[name]));
+}
+
+function toolDefinition(name: string, def: ToolDef) {
+  return {
   type: "function" as const,
   function: {
     name,
-    description: `${CHAT_TOOLS[name].description} Both dates are inclusive, exact calendar dates (YYYY-MM-DD).`,
+    description: `${def.description} Both dates are inclusive, exact calendar dates (YYYY-MM-DD).`,
     strict: true,
     parameters: {
       type: "object",
@@ -71,12 +89,15 @@ export const OPENROUTER_TOOLS = CHAT_TOOL_NAMES.map((name) => ({
       additionalProperties: false,
     },
   },
-}));
+  };
+}
+
+export const OPENROUTER_TOOLS = toOpenRouterTools(CHAT_TOOLS);
 
 const ToolInput = z.object({ start_date: z.string(), end_date: z.string() }).strict();
 
 /** The store's real products, so the model can say when a product (e.g. backpacks) is not in the data. */
-function catalog(): string {
+export function catalog(): string {
   const byCategory = new Map<string, Set<string>>();
   for (const o of loadOrders()) {
     if (!byCategory.has(o.productCategory)) byCategory.set(o.productCategory, new Set());
@@ -112,13 +133,17 @@ Rules:
 Reply in plain words a store owner uses, in 2-5 short sentences: the exact dates you used, the headline numbers, and one thing to act on for the upcoming back to school or Halloween season when it fits.`;
 }
 
-function userMessage(question: string, today: string): string {
+export function userMessage(question: string, today: string): string {
   return `Today is ${today} (yesterday is ${addDays(today, -1)}; 7 days ago is ${addDays(today, -7)}).\n\nQuestion: ${question}`;
 }
 
 /** Extra fields sent to the model only (the card uses the plain MetricResult). */
-function forModel(tool: ChatToolName, result: MetricResult): unknown {
-  if (tool === "loyalty_rates" && result.kind === "breakdown") {
+function forModel(result: MetricResult): unknown {
+  if (result.kind === "timeseries") {
+    const nonZero = result.points.filter((p) => p.value !== 0);
+    return { ...result, points: nonZero, total: Math.round(result.points.reduce((a, p) => a + p.value, 0) * 100) / 100, note: "Days not listed in points are 0." };
+  }
+  if (result.metric === "customer_mix" && result.kind === "breakdown") {
     const total = result.rows.reduce((a, r) => a + r.value, 0);
     const repeat = result.rows.find((r) => r.label.startsWith("Repeat"))?.value ?? 0;
     return { ...result, loyaltyRate: total === 0 ? null : Math.round((repeat / total) * 1000) / 10, loyaltyRateUnit: "% of orders from repeat customers" };
@@ -192,16 +217,24 @@ export interface ChatOptions {
   fetchImpl?: typeof fetch;
 }
 
+export const MERCHANT_CHAT: ToolSet = { tools: CHAT_TOOLS, systemPrompt };
+
 /** Streams one merchant question through OpenRouter with at most one metric tool call. */
-export async function* chat(question: string, today: string, opts: ChatOptions = {}): AsyncGenerator<AskEvent> {
+export function chat(question: string, today: string, opts: ChatOptions = {}): AsyncGenerator<AskEvent> {
+  return runOneToolChat(question, today, MERCHANT_CHAT, opts);
+}
+
+/** The shared loop: one question, at most one tool call, streamed answer. */
+export async function* runOneToolChat(question: string, today: string, toolset: ToolSet, opts: ChatOptions = {}): AsyncGenerator<AskEvent> {
   const apiKey = opts.apiKey ?? process.env.OPENROUTER_API_KEY;
   const model = opts.model ?? process.env.OPENROUTER_MODEL;
   if (!apiKey) throw new OpenRouterError("OPENROUTER_API_KEY is not set in .env.");
   if (!model) throw new OpenRouterError("OPENROUTER_MODEL is not set in .env.");
   const doFetch = opts.fetchImpl ?? fetch;
+  const openRouterTools = toOpenRouterTools(toolset.tools);
 
   const messages: unknown[] = [
-    { role: "system", content: systemPrompt() },
+    { role: "system", content: toolset.systemPrompt() },
     { role: "user", content: userMessage(question, today) },
   ];
 
@@ -214,7 +247,7 @@ export async function* chat(question: string, today: string, opts: ChatOptions =
         "Content-Type": "application/json",
         "X-Title": "Merchant Analytics Dashboard",
       },
-      body: JSON.stringify({ model, messages, tools: OPENROUTER_TOOLS, tool_choice: toolChoice, parallel_tool_calls: false, stream: true }),
+      body: JSON.stringify({ model, messages, tools: openRouterTools, tool_choice: toolChoice, parallel_tool_calls: false, stream: true }),
     });
     if (!res.ok || !res.body) {
       const body = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
@@ -248,19 +281,19 @@ export async function* chat(question: string, today: string, opts: ChatOptions =
 
   // Run the one tool call.
   let toolContent: string;
-  const tool = call.name as ChatToolName;
-  const def = (CHAT_TOOLS as Record<string, (typeof CHAT_TOOLS)[ChatToolName]>)[call.name];
+  const tool = call.name;
+  const def: ToolDef | undefined = Object.prototype.hasOwnProperty.call(toolset.tools, call.name) ? toolset.tools[call.name] : undefined;
   const parsed = ToolInput.safeParse(safeJson(call.arguments));
   if (!def || !parsed.success) {
     toolContent = `Error: ${!def ? `Unknown tool ${call.name}.` : "Input must be {start_date, end_date}."}`;
     yield { type: "tool_error", id: call.id, metric: call.name, error: toolContent.slice(7) };
   } else {
     const { start_date, end_date } = parsed.data;
-    yield { type: "tool_call", id: call.id, metric: def.metric, tool, startDate: start_date, endDate: end_date };
+    yield { type: "tool_call", id: call.id, metric: def.metric, tool, chart: def.chart, label: METRICS[def.metric].label, startDate: start_date, endDate: end_date };
     try {
       const result = runMetric(def.metric, start_date, end_date);
-      yield { type: "tool_result", id: call.id, result };
-      toolContent = JSON.stringify(forModel(tool, result));
+      yield { type: "tool_result", id: call.id, result, chart: def.chart };
+      toolContent = JSON.stringify(forModel(result));
     } catch (err) {
       const error = err instanceof DateRangeError ? err.message : "Metric function failed.";
       yield { type: "tool_error", id: call.id, metric: def.metric, error };

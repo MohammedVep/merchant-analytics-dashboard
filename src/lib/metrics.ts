@@ -1,5 +1,5 @@
 import { DATASET_COVERAGE, loadOrders, type OrderLine } from "./data";
-import { assertRange, eachDay, inRange, type DateRange } from "./dates";
+import { addDays, assertRange, eachDay, inRange, type DateRange } from "./dates";
 
 /**
  * One function per metric. Every function takes an exact, inclusive
@@ -274,6 +274,92 @@ export function getNetSales(startDate: string, endDate: string): KpiResult {
   };
 }
 
+// ---------------------------------------------------------------- chart series (for /ask-about-orders)
+
+/** One point per calendar day in range; days with no rows are 0, never estimated. */
+function perDay(r: DateRange, rows: OrderLine[], day: (o: OrderLine) => string, val: (o: OrderLine) => number) {
+  const totals = new Map<string, number>();
+  for (const o of rows) totals.set(day(o), (totals.get(day(o)) ?? 0) + val(o));
+  return eachDay(r).map((date) => ({ date, value: cents(totals.get(date) ?? 0) }));
+}
+
+/** Weekly sales: sum of line_total per 7-day week, counted from start_date (the last week may be shorter). */
+export function getWeeklySales(startDate: string, endDate: string): BreakdownResult {
+  const r = assertRange(startDate, endDate);
+  const rows = byOrderDate(r);
+  const weeks: { label: string; value: number }[] = [];
+  for (let ws = r.startDate; ws <= r.endDate; ws = addDays(ws, 7)) {
+    const we = addDays(ws, 6) < r.endDate ? addDays(ws, 6) : r.endDate;
+    const inWeek = rows.filter((o) => o.orderDate >= ws && o.orderDate <= we);
+    weeks.push({ label: `${ws} to ${we}`, value: sum(inWeek.map((o) => o.lineTotal)) });
+  }
+  return { kind: "breakdown", unit: "currency", rows: weeks, ...base("weekly_sales", r, "order_date", rows.length) };
+}
+
+/** Daily gross sales: sum of quantity x unit_price per order date. */
+export function getDailyGrossSales(startDate: string, endDate: string): TimeseriesResult {
+  const r = assertRange(startDate, endDate);
+  const rows = byOrderDate(r);
+  return { kind: "timeseries", unit: "currency", points: perDay(r, rows, (o) => o.orderDate, (o) => o.quantity * o.unitPrice), ...base("daily_gross_sales", r, "order_date", rows.length) };
+}
+
+/** Daily net sales: line totals on each order date minus refunds on each return date. */
+export function getDailyNetSales(startDate: string, endDate: string): TimeseriesResult {
+  const r = assertRange(startDate, endDate);
+  const sales = byOrderDate(r);
+  const returns = byReturnDate(r);
+  const s = perDay(r, sales, (o) => o.orderDate, (o) => o.lineTotal);
+  const f = perDay(r, returns, (o) => o.returnDate!, (o) => o.refundAmount);
+  return {
+    kind: "timeseries",
+    unit: "currency",
+    points: s.map((p, i) => ({ date: p.date, value: cents(p.value - f[i].value) })),
+    ...base("daily_net_sales", r, "order_date + return_date", sales.length + returns.length),
+  };
+}
+
+/** Daily orders: distinct orders placed (processed) per order date. */
+export function getDailyOrders(startDate: string, endDate: string): TimeseriesResult {
+  const r = assertRange(startDate, endDate);
+  const rows = byOrderDate(r);
+  const firstLine = new Map<string, OrderLine>();
+  for (const o of rows) if (!firstLine.has(o.orderId)) firstLine.set(o.orderId, o);
+  return { kind: "timeseries", unit: "count", points: perDay(r, [...firstLine.values()], (o) => o.orderDate, () => 1), ...base("daily_orders", r, "order_date", rows.length) };
+}
+
+/** Daily returns: returned line items per return date. */
+export function getDailyReturns(startDate: string, endDate: string): TimeseriesResult {
+  const r = assertRange(startDate, endDate);
+  const rows = byReturnDate(r);
+  return { kind: "timeseries", unit: "count", points: perDay(r, rows, (o) => o.returnDate!, () => 1), ...base("daily_returns", r, "return_date", rows.length) };
+}
+
+/** Returns by category: returned line items grouped by product_category, return_date in range. */
+export function getReturnsByCategory(startDate: string, endDate: string): BreakdownResult {
+  const r = assertRange(startDate, endDate);
+  const rows = byReturnDate(r);
+  const refunds = new Map<string, number>();
+  for (const o of rows) refunds.set(o.productCategory, (refunds.get(o.productCategory) ?? 0) + o.refundAmount);
+  return {
+    kind: "breakdown",
+    unit: "count",
+    rows: groupSum(rows, (o) => o.productCategory, () => 1).map((row) => ({ ...row, secondary: `$${cents(refunds.get(row.label) ?? 0).toFixed(2)} refunded` })),
+    ...base("returns_by_category", r, "return_date", rows.length),
+  };
+}
+
+/** Fulfillment by order: one table row per line item ordered in range, with its fulfillment status. */
+export function getFulfillmentByOrder(startDate: string, endDate: string): TableResult {
+  const r = assertRange(startDate, endDate);
+  const rows = byOrderDate(r).sort((a, b) => (a.orderDate === b.orderDate ? (a.orderId < b.orderId ? -1 : 1) : a.orderDate < b.orderDate ? -1 : 1));
+  return {
+    kind: "table",
+    columns: ["Order date", "Order", "Product", "Variant", "Qty", "Status"],
+    rows: rows.map((o) => [o.orderDate, o.orderId, o.productTitle, o.variant, String(o.quantity), o.fulfillmentStatus]),
+    ...base("fulfillment_by_order", r, "order_date", rows.length),
+  };
+}
+
 // ---------------------------------------------------------------- registry
 
 export const METRICS = {
@@ -294,6 +380,13 @@ export const METRICS = {
   returns: { fn: getReturns, label: "Returns", description: "How many items customers sent back, and how many units that was, from a start date to an end date. It needs both dates, so turn \"last week\", \"last 30 days\", \"this month\" or \"Sept 1 through last Sunday\" into an exact start date and end date first. A return counts on the day it came back, not the day it was ordered: a jacket bought in August and sent back last week counts as last week. This gives the total only. It does not say which products or categories came back; for \"which jackets came back\" or \"most returned\", use returned items, and for why, use returns by reason." },
   returns_by_reason: { fn: getReturnsByReason, label: "Returns by reason", description: "Returned line items grouped by reason, for items whose RETURN DATE is in the range." },
   returned_items: { fn: getReturnedItems, label: "Returned items", description: "Row-level list of items whose RETURN DATE is in the range." },
+  weekly_sales: { fn: getWeeklySales, label: "Sales by week", description: "Total sales per 7-day week for orders placed from start_date to end_date. Weeks are counted from start_date." },
+  daily_gross_sales: { fn: getDailyGrossSales, label: "Gross sales per day", description: "Gross sales (quantity x price, before discounts and returns) per order date." },
+  daily_net_sales: { fn: getDailyNetSales, label: "Net sales per day", description: "Sales by order date minus refunds by return date, per day." },
+  daily_orders: { fn: getDailyOrders, label: "Orders per day", description: "Number of orders placed (processed) per day." },
+  daily_returns: { fn: getDailyReturns, label: "Returns per day", description: "Items sent back per return date." },
+  returns_by_category: { fn: getReturnsByCategory, label: "Returns by category", description: "Items sent back grouped by product category, by return date, with dollars refunded." },
+  fulfillment_by_order: { fn: getFulfillmentByOrder, label: "Fulfillment by order", description: "One row per item ordered in the range, with its fulfillment status." },
 } as const satisfies Record<string, { fn: (s: string, e: string) => MetricResult; label: string; description: string }>;
 
 export type MetricName = keyof typeof METRICS;
