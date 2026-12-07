@@ -31,21 +31,20 @@ The loader (`src/lib/data.ts`) checks the header and every row's column count, n
 
 ### Date ranges
 
-All ranges are **inclusive** calendar dates (`YYYY-MM-DD`). Relative ranges never include today, because today is not a complete day.
+All ranges are **inclusive** calendar dates (`YYYY-MM-DD`).
 
-| Phrase | Start | End |
-|---|---|---|
-| Yesterday | today − 1 | today − 1 |
-| **Last week** | **today − 7** | **yesterday** |
-| **This month** | **1st of the current month** | **yesterday** |
-| Last month | 1st of the previous month | last day of the previous month |
+**Reference date: October 27, 2025 (`2025-10-27`).** This is fixed in code as `REFERENCE_DATE` in `src/lib/dates.ts`. It is the last order date in the spreadsheet and the last complete day, and "today" is the day after it (`2025-10-28`). Every relative range **counts back from the reference date** and ends on it. Nothing can change it: there is no env var, no clock, no date picker, and the API ignores any `today` a request sends.
 
-On the 1st of a month, "This month" has no complete days yet, so the dashboard says so and does not show an empty or negative range.
+| Phrase | Rule (counting back from 2025-10-27) | Start | End |
+|---|---|---|---|
+| Yesterday | the reference date | `2025-10-27` | `2025-10-27` |
+| **Last week** | **the reference date and the 6 days before it** | **`2025-10-21`** | **`2025-10-27`** |
+| **This month** | **1st of the reference date's month to the reference date** | **`2025-10-01`** | **`2025-10-27`** |
+| Last month | the whole month before | `2025-09-01` | `2025-09-30` |
+| Last X days | the reference date minus (X − 1) days to the reference date | e.g. last 30 days: `2025-09-28` | `2025-10-27` |
+| Last X weeks | the reference date minus (7×X − 1) days to the reference date | e.g. last 8 weeks: `2025-09-02` | `2025-10-27` |
 
-**What "today" is.** The export ends in October 2025, so by default the dashboard reports **as of 2025-10-28** (yesterday = 2025-10-27, the last order date in the file). You can change this with the *Today (as-of date)* picker in the UI or with `DASHBOARD_TODAY` (`YYYY-MM-DD`, or `system` for the server clock). With the default:
-
-- Last week = `2025-10-21 → 2025-10-27`
-- This month = `2025-10-01 → 2025-10-27`
+**Weekly sales count back from the same date.** `getWeeklySales` (`src/lib/metrics.ts`) puts weeks on a grid counted back from **2025-10-27**: one week is always `2025-10-21 → 2025-10-27` (exactly "last week"), the one before is `2025-10-14 → 2025-10-20`, and so on. A week cut off by the start or end of the range is shown as a partial week, with a note. For example, October (`2025-10-01 → 2025-10-27`) gives `10-01 → 10-06` (partial, 6 days), `10-07 → 10-13`, `10-14 → 10-20` and `10-21 → 10-27`.
 
 ### Which date each metric filters on
 
@@ -80,7 +79,7 @@ Each metric is a separate function in `src/lib/metrics.ts` with the signature `(
 | `returns` | `getReturns` | returned line items (+ units) | **return date** |
 | `returns_by_reason` | `getReturnsByReason` | returned line items by reason (+ $ refunded) | **return date** |
 | `returned_items` | `getReturnedItems` | row-level list of returns | **return date** |
-| `weekly_sales` | `getWeeklySales` | total sales per 7-day week from the start date | order date |
+| `weekly_sales` | `getWeeklySales` | total sales per 7-day week, weeks counted back from the reference date **2025-10-27** (one week is always `2025-10-21 → 2025-10-27`) | order date |
 | `daily_gross_sales` | `getDailyGrossSales` | gross sales per day | order date |
 | `daily_net_sales` | `getDailyNetSales` | sales per order date − refunds per return date | order + return date |
 | `daily_orders` | `getDailyOrders` | distinct orders placed per day | order date |
@@ -95,7 +94,7 @@ Every result includes the exact `startDate`/`endDate` used, its `dateBasis`, how
 `src/lib/agent.ts` runs a tool-use loop on the Anthropic Messages API (`@anthropic-ai/sdk`):
 
 1. There is **one tool per metric**, generated from the registry. Each tool takes exactly `{ start_date, end_date }` (`strict: true`, no extra properties).
-2. The user message gives the model today's date and yesterday's date. The system prompt includes the date rules above and the order-date and return-date rules. It also tells the model that every number it states must come from a tool result.
+2. The user message gives the model the fixed reference date (`2025-10-27`) plus the exact "last week" and "this month" ranges counted back from it. The system prompt includes the date rules above and the order-date and return-date rules. It also tells the model that every number it states must come from a tool result.
 3. The model may call several tools in parallel, for example `get_total_sales(2025-08-01, 2025-08-31)` and `get_total_sales(2025-09-01, 2025-09-30)`. The server checks each tool input with Zod, runs the metric function, and sends all results back in one message. Bad dates go back to the model as tool errors, so it can correct them.
 4. `/api/ask` streams newline-delimited JSON events (`tool_call`, `tool_result`, `answer`, and so on). The UI shows each call (`get_refunds(2025-10-01, 2025-10-27) ✓`) and draws its card as soon as the result arrives.
 
@@ -144,7 +143,7 @@ Every bar and line chart has a hover tooltip and a **Show as table** toggle with
 ### Rules
 
 - **One tool call per question**, the same as `/api/chat`. Extra calls are dropped, and the answer is written with `tool_choice: "none"`.
-- Dates: last week = 7 days ago through yesterday; last X days / last X weeks end yesterday; back to school = 2025-07-15 → 2025-09-06; Halloween = 2025-10-01 → 2025-10-31; both together = 2025-07-01 → 2025-10-31. With no dates, the whole spreadsheet is used (2025-05-01 → 2025-10-31).
+- Dates count back from the fixed reference date **2025-10-27**: last week = 2025-10-21 → 2025-10-27; this month = 2025-10-01 → 2025-10-27; last X days / last X weeks end on 2025-10-27; back to school = 2025-07-15 → 2025-09-06; Halloween = 2025-10-01 → 2025-10-31; both together = 2025-07-01 → 2025-10-31. With no dates, the whole spreadsheet is used (2025-05-01 → 2025-10-31).
 - Questions the spreadsheet can't answer (ad spend, ROAS) get no chart and a plain "can't answer" reply.
 
 ### Examples (real responses, today = 2025-10-28)
@@ -163,7 +162,7 @@ A link like `/ask-about-orders?q=Show%20returns%20by%20product` asks that questi
 
 ### API
 
-`POST /api/ask-about-orders` with `{ "question": "...", "today": "2025-10-28" }` (`today` is optional). It streams the same NDJSON events as `/api/chat`. Each `tool_result` also carries `"chart": "bar" | "line" | "card" | "table"`.
+`POST /api/ask-about-orders` with `{ "question": "..." }`. Dates always count back from the reference date `2025-10-27`. It streams the same NDJSON events as `/api/chat`. Each `tool_result` also carries `"chart": "bar" | "line" | "card" | "table"`.
 
 Code: `src/app/ask-about-orders/page.tsx` (page), `src/components/OrderChart.tsx` (charts), `src/lib/orderAnswers.ts` (tools, chart types, prompt), `src/app/api/ask-about-orders/route.ts`. Tests: `tests/orderAnswers.test.ts`.
 
@@ -195,12 +194,12 @@ If no tool fits the question (for example ad spend or ROAS), the model makes no 
 
 ### Dates
 
-The user message gives the model today, yesterday and the date 7 days ago, so relative ranges are exact. With the default today of `2025-10-28`:
+Every relative range counts back from the fixed reference date **2025-10-27** (see [Date ranges](#date-ranges)). The user message gives the model the reference date and the exact last-week and this-month ranges, so they are never guessed:
 
 | Merchant says | Start | End |
 |---|---|---|
-| Last week (7 days ago to yesterday) | 2025-10-21 | 2025-10-27 |
-| Last X days | today − X | yesterday |
+| Last week (reference date and the 6 days before) | 2025-10-21 | 2025-10-27 |
+| Last X days | 2025-10-27 − (X − 1) days | 2025-10-27 |
 | This month | 2025-10-01 | 2025-10-27 |
 | Back to school | 2025-07-15 | 2025-09-06 |
 | Halloween | 2025-10-01 | 2025-10-31 |
@@ -220,7 +219,7 @@ These are real responses from the route, with today = 2025-10-28:
 
 ### Stream format
 
-`POST /api/chat` with body `{ "question": "...", "today": "2025-10-28" }` (`today` is optional). The response is an `application/x-ndjson` stream:
+`POST /api/chat` with body `{ "question": "..." }`. Dates always count back from the reference date `2025-10-27`. The response is an `application/x-ndjson` stream:
 
 ```json
 {"type":"status","message":"Choosing one metric and date range…"}
@@ -289,7 +288,6 @@ The overview works without an API key. The chat needs `OPENROUTER_API_KEY` and `
 | `OPENROUTER_MODEL` | For merchant chat | – | OpenRouter model ID, e.g. `anthropic/claude-sonnet-5.5` |
 | `ANTHROPIC_API_KEY` | For `/api/ask` | – | Anthropic API key (used only when OpenRouter isn't set) |
 | `ANTHROPIC_MODEL` | No | `claude-opus-5-5` | Model for the Ask panel |
-| `DASHBOARD_TODAY` | No | `2025-10-28` | The "today" that relative ranges resolve against (`YYYY-MM-DD` or `system`) |
 
 ### Scripts
 
@@ -319,7 +317,7 @@ curl "http://localhost:3000/api/metrics/refunds?start=2025-10-21&end=2025-10-27"
 
 ### `POST /api/ask`
 
-Body: `{ "question": "How did last week go?", "today": "2025-10-28" }` (`today` is optional). The response is an `application/x-ndjson` stream of events:
+Body: `{ "question": "How did last week go?" }`. Dates always count back from the reference date `2025-10-27`. The response is an `application/x-ndjson` stream of events:
 
 ```json
 {"type":"status","message":"Choosing metrics and date ranges…"}

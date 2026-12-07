@@ -8,6 +8,7 @@ import type { MetricResult } from "@/lib/metrics";
 
 interface Config {
   today: string;
+  referenceDate: string;
   dataset: string;
   coverage: { start: string; end: string };
   rowCount: number;
@@ -91,7 +92,7 @@ export default function AskAboutOrdersPage() {
       const res = await fetch("/api/ask-about-orders", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question: text, today: config?.today }),
+        body: JSON.stringify({ question: text }),
       });
       if (!res.ok || !res.body) {
         const body = await res.json().catch(() => ({}));
@@ -158,8 +159,8 @@ export default function AskAboutOrdersPage() {
           Type a question about your orders. Each answer looks up one metric with exact start and end dates and draws it as a chart.
           {config && (
             <>
-              {" "}Data: {config.dataset} ({config.rowCount} line items, {config.coverage.start} → {config.coverage.end}). Today is{" "}
-              <span className="font-mono">{config.today}</span>.
+              {" "}Data: {config.dataset} ({config.rowCount} line items, {config.coverage.start} → {config.coverage.end}). Reference date{" "}
+              <span className="font-mono">{config.referenceDate}</span>: &quot;last week&quot; and &quot;this month&quot; count back from it.
             </>
           )}
         </p>

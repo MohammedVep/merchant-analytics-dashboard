@@ -1,5 +1,5 @@
 import { DATASET_COVERAGE, loadOrders, type OrderLine } from "./data";
-import { addDays, assertRange, eachDay, inRange, type DateRange } from "./dates";
+import { addDays, assertRange, daysBetween, eachDay, inRange, REFERENCE_DATE, weekEndOnReferenceGrid, type DateRange } from "./dates";
 
 /**
  * One function per metric. Every function takes an exact, inclusive
@@ -283,17 +283,31 @@ function perDay(r: DateRange, rows: OrderLine[], day: (o: OrderLine) => string, 
   return eachDay(r).map((date) => ({ date, value: cents(totals.get(date) ?? 0) }));
 }
 
-/** Weekly sales: sum of line_total per 7-day week, counted from start_date (the last week may be shorter). */
+/**
+ * Weekly sales: sum of line_total per 7-day week. Weeks are counted back from
+ * the fixed reference date REFERENCE_DATE (2025-10-27), so one bar is always
+ * exactly "last week" (2025-10-21 to 2025-10-27) and every other bar is a whole
+ * 7-day week before or after it. A week cut by the range's start or end is
+ * shown as a partial week and noted.
+ */
 export function getWeeklySales(startDate: string, endDate: string): BreakdownResult {
   const r = assertRange(startDate, endDate);
   const rows = byOrderDate(r);
   const weeks: { label: string; value: number }[] = [];
-  for (let ws = r.startDate; ws <= r.endDate; ws = addDays(ws, 7)) {
-    const we = addDays(ws, 6) < r.endDate ? addDays(ws, 6) : r.endDate;
+  const partial: string[] = [];
+  for (let ws = r.startDate; ws <= r.endDate; ) {
+    const gridEnd = weekEndOnReferenceGrid(ws);
+    const we = gridEnd < r.endDate ? gridEnd : r.endDate;
     const inWeek = rows.filter((o) => o.orderDate >= ws && o.orderDate <= we);
-    weeks.push({ label: `${ws} to ${we}`, value: sum(inWeek.map((o) => o.lineTotal)) });
+    const label = `${ws} to ${we}`;
+    weeks.push({ label, value: sum(inWeek.map((o) => o.lineTotal)) });
+    const days = daysBetween(ws, we) + 1;
+    if (days < 7) partial.push(`${label} (${days} day${days === 1 ? "" : "s"})`);
+    ws = addDays(we, 1);
   }
-  return { kind: "breakdown", unit: "currency", rows: weeks, ...base("weekly_sales", r, "order_date", rows.length) };
+  const result: BreakdownResult = { kind: "breakdown", unit: "currency", rows: weeks, ...base("weekly_sales", r, "order_date", rows.length) };
+  if (partial.length) result.notes.push(`Weeks count back from ${REFERENCE_DATE}. Partial weeks: ${partial.join(", ")}.`);
+  return result;
 }
 
 /** Daily gross sales: sum of quantity x unit_price per order date. */
@@ -380,7 +394,7 @@ export const METRICS = {
   returns: { fn: getReturns, label: "Returns", description: "How many items customers sent back, and how many units that was, from a start date to an end date. It needs both dates, so turn \"last week\", \"last 30 days\", \"this month\" or \"Sept 1 through last Sunday\" into an exact start date and end date first. A return counts on the day it came back, not the day it was ordered: a jacket bought in August and sent back last week counts as last week. This gives the total only. It does not say which products or categories came back; for \"which jackets came back\" or \"most returned\", use returned items, and for why, use returns by reason." },
   returns_by_reason: { fn: getReturnsByReason, label: "Returns by reason", description: "Returned line items grouped by reason, for items whose RETURN DATE is in the range." },
   returned_items: { fn: getReturnedItems, label: "Returned items", description: "Row-level list of items whose RETURN DATE is in the range." },
-  weekly_sales: { fn: getWeeklySales, label: "Sales by week", description: "Total sales per 7-day week for orders placed from start_date to end_date. Weeks are counted from start_date." },
+  weekly_sales: { fn: getWeeklySales, label: "Sales by week", description: "Total sales per 7-day week for orders placed from start_date to end_date. Weeks count back from the fixed reference date 2025-10-27, so one week is always 2025-10-21 to 2025-10-27." },
   daily_gross_sales: { fn: getDailyGrossSales, label: "Gross sales per day", description: "Gross sales (quantity x price, before discounts and returns) per order date." },
   daily_net_sales: { fn: getDailyNetSales, label: "Net sales per day", description: "Sales by order date minus refunds by return date, per day." },
   daily_orders: { fn: getDailyOrders, label: "Orders per day", description: "Number of orders placed (processed) per day." },

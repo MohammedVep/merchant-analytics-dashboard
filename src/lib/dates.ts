@@ -2,12 +2,13 @@
  * Date handling. All dates are plain calendar dates (YYYY-MM-DD) in the
  * store's local calendar; ranges are inclusive on both ends.
  *
- * Relative-range rules (the "yesterday" anchor is always `today - 1`, so a
- * partial day is never reported):
- *   - "Yesterday"   = today-1 .. today-1
- *   - "Last week"   = today-7 .. today-1   (7 complete days)
- *   - "This month"  = 1st of today's month .. today-1
- *   - "Last month"  = 1st .. last day of the previous calendar month
+ * Every relative range counts back from one fixed reference date,
+ * REFERENCE_DATE = 2025-10-27 (the last order date in the spreadsheet and the
+ * last complete day). "Today" is always the day after it, 2025-10-28.
+ *   - "Yesterday"   = 2025-10-27 .. 2025-10-27   (the reference date)
+ *   - "Last week"   = 2025-10-21 .. 2025-10-27   (reference − 6 days .. reference, 7 days)
+ *   - "This month"  = 2025-10-01 .. 2025-10-27   (1st of the reference month .. reference)
+ *   - "Last month"  = 2025-09-01 .. 2025-09-30
  */
 
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
@@ -59,7 +60,7 @@ export const PRESET_LABELS: Record<Preset, string> = {
  * Throws DateRangeError when the preset has no complete days yet
  * (e.g. "This month" on the 1st).
  */
-export function resolvePreset(preset: Preset, today: string): DateRange {
+export function resolvePreset(preset: Preset, today: string = DEFAULT_TODAY): DateRange {
   if (!isIsoDate(today)) throw new DateRangeError(`today must be YYYY-MM-DD, got ${JSON.stringify(today)}`);
   const yesterday = addDays(today, -1);
   switch (preset) {
@@ -92,16 +93,31 @@ export function eachDay(range: DateRange): string[] {
 }
 
 /**
- * The dashboard's "today". The export ends in October 2025, so by default the
- * dashboard reports as of 2025-10-28 (yesterday = 2025-10-27, the last order
- * date in the file). Override with DASHBOARD_TODAY=YYYY-MM-DD, or set it to
- * "system" to use the server clock.
+ * Fixed reference date: October 27, 2025, the last order date in the
+ * spreadsheet. "Last week", "This month" and weekly buckets all count back
+ * from it. It is a constant: no env var, clock or request can change it.
  */
+export const REFERENCE_DATE = "2025-10-27";
+
+/** "Today" is the day after the reference date, so relative ranges end on the reference date. */
 export const DEFAULT_TODAY = "2025-10-28";
 
+/** Always the fixed "today" (2025-10-28); the reference date is the day before. */
 export function serverToday(): string {
-  const env = process.env.DASHBOARD_TODAY?.trim();
-  if (env === "system") return new Date().toISOString().slice(0, 10);
-  if (env && isIsoDate(env)) return env;
   return DEFAULT_TODAY;
+}
+
+/** Whole days from `a` to `b` (b − a). */
+export function daysBetween(a: string, b: string): number {
+  return Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000);
+}
+
+/**
+ * The last day of the 7-day week that contains `date`, where weeks are counted
+ * back from REFERENCE_DATE: one week ends on 2025-10-27, the one before on
+ * 2025-10-20, and so on (and forward: 2025-11-03, …).
+ */
+export function weekEndOnReferenceGrid(date: string): string {
+  const offset = ((daysBetween(date, REFERENCE_DATE) % 7) + 7) % 7;
+  return addDays(date, offset);
 }

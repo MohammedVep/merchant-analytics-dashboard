@@ -1,7 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import { DATASET_COVERAGE, DATASET_NAME } from "./data";
-import { addDays, DateRangeError } from "./dates";
+import { addDays, DateRangeError, DEFAULT_TODAY, REFERENCE_DATE } from "./dates";
 import { METRIC_NAMES, METRICS, runMetric, type MetricName, type MetricResult } from "./metrics";
 
 /** Events streamed to the browser as newline-delimited JSON. */
@@ -45,20 +45,21 @@ The only data is "${DATASET_NAME}" (orders and returns from ${DATASET_COVERAGE.s
 How to answer:
 - Every number you state must come from a tool result in this conversation. Never estimate, extrapolate, or invent rows or values. If the tools return nothing for a range, say so plainly.
 - Call one tool per metric you need. Each tool takes an exact start_date and end_date (YYYY-MM-DD, inclusive). Call several tools in parallel when the question needs several metrics or periods.
-- Resolve relative dates against the "today" the user message gives you, using these rules exactly:
-  - "Yesterday" = today − 1 day.
-  - "Last week" = today − 7 days through yesterday (7 complete days).
-  - "This month" = the 1st of today's month through yesterday.
-  - "Last month" = the 1st through the last day of the previous calendar month.
+- Resolve relative dates by counting back from the fixed reference date, ${REFERENCE_DATE} (the last complete day; today is ${DEFAULT_TODAY}), using these rules exactly:
+  - "Yesterday" = ${REFERENCE_DATE}.
+  - "Last week" = ${addDays(REFERENCE_DATE, -6)} through ${REFERENCE_DATE} (7 days ending on the reference date).
+  - "This month" = ${REFERENCE_DATE.slice(0, 8)}01 through ${REFERENCE_DATE}.
+  - "Last month" = the 1st through the last day of the month before the reference date's month.
   - A named month (e.g. "August") = that month's 1st through its last day, in 2025 unless stated.
-  Never include today itself in a relative range.
+  Relative ranges always end on the reference date.
 - Sales metrics count orders by order date and keep returned rows. Return and refund metrics count by return date only. When you mention returns, make clear they are by return date.
 - If a range reaches outside ${DATASET_COVERAGE.start} to ${DATASET_COVERAGE.end}, say that the export has no data there.
 
 The dashboard renders each tool result as its own card, so do not repeat whole tables. Reply in 2-5 short sentences: state the exact date range(s) you used, the headline numbers, and anything notable.`;
 
 function userMessage(question: string, today: string): string {
-  return `Today is ${today} (yesterday is ${addDays(today, -1)}).\n\nQuestion: ${question}`;
+  const ref = addDays(today, -1);
+  return `Reference date (count back from it): ${ref}. Today is ${today}. Last week = ${addDays(ref, -6)} to ${ref}. This month = ${ref.slice(0, 8)}01 to ${ref}.\n\nQuestion: ${question}`;
 }
 
 /**

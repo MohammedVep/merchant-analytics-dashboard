@@ -9,6 +9,7 @@ import type { MetricName, MetricResult } from "@/lib/metrics";
 
 interface Config {
   today: string;
+  referenceDate: string;
   dataset: string;
   coverage: { start: string; end: string };
   rowCount: number;
@@ -102,10 +103,10 @@ export default function Dashboard() {
 
       <section className="card flex flex-col gap-4">
         <div className="flex flex-wrap items-end gap-4">
-          <label className="flex flex-col gap-1 text-xs text-[var(--text-secondary)]">
-            Today (as-of date)
-            <input type="date" value={today} onChange={(e) => e.target.value && setToday(e.target.value)} className="field" />
-          </label>
+          <div className="flex flex-col gap-1 text-xs text-[var(--text-secondary)]">
+            Reference date (fixed)
+            <span className="field font-mono text-[var(--text-primary)]">{config?.referenceDate ?? "…"}</span>
+          </div>
           <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Date range">
             {PRESETS.map((p) => (
               <button key={p} type="button" role="radio" aria-checked={preset === p} onClick={() => setPreset(p)} className={`chip ${preset === p ? "chip-active" : ""}`}>

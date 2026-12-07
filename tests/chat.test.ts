@@ -119,7 +119,7 @@ test("last week resolves to 7 days ago through yesterday in the message", async 
   const { fetchImpl, bodies } = fakeOpenRouter([sse(textChunks("The data cannot answer ROAS."))]);
   const events = await collect(chat("what was my ROAS last week", "2025-10-28", opts(fetchImpl)));
   const user = (bodies[0].messages as { role: string; content: string }[]).find((m) => m.role === "user")!;
-  assert.match(user.content, /yesterday is 2025-10-27; 7 days ago is 2025-10-21/);
+  assert.match(user.content, /Reference date \(count back from it\): 2025-10-27\. Today is 2025-10-28\. Last week = 2025-10-21 to 2025-10-27\. This month = 2025-10-01 to 2025-10-27\./);
   assert.equal(events.filter((e) => e.type === "tool_call").length, 0);
   assert.ok(events.some((e) => e.type === "answer"));
   assert.equal(bodies.length, 1);

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { DATASET_COVERAGE, DATASET_NAME, loadOrders } from "@/lib/data";
-import { serverToday } from "@/lib/dates";
+import { REFERENCE_DATE, serverToday } from "@/lib/dates";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -9,6 +9,7 @@ export function GET() {
   const rows = loadOrders();
   return NextResponse.json({
     today: serverToday(),
+    referenceDate: REFERENCE_DATE,
     dataset: DATASET_NAME,
     coverage: DATASET_COVERAGE,
     rowCount: rows.length,

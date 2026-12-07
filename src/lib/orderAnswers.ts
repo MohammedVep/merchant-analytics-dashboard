@@ -1,6 +1,7 @@
 import type { AskEvent } from "./agent";
 import { catalog, runOneToolChat, type ChartType, type ChatOptions, type ToolDef, type ToolSet } from "./chat";
 import { DATASET_COVERAGE, DATASET_NAME } from "./data";
+import { addDays, DEFAULT_TODAY, REFERENCE_DATE } from "./dates";
 import type { MetricName } from "./metrics";
 
 /**
@@ -87,10 +88,10 @@ Rules:
 - "Show returns by product" or "most returned products": use returned_by_category (returns are charted by product category).
 - If no tool fits (for example ad spend or ROAS), make no call and say the spreadsheet can't answer it.
 - Every number you state must come from the tool result. Never estimate or invent numbers.
-- Turn the merchant's words into exact dates against the "today" in the message. Never include today itself:
-  - "Yesterday" = today − 1 day. "Last week" = 7 days ago through yesterday. "Last X days" = today − X through yesterday.
-  - "Last X weeks" = today − 7×X through yesterday.
-  - "This month" = the 1st of this month through yesterday. "Last month" = the 1st through the last day of last month.
+- Turn the merchant's words into exact dates by counting back from the fixed reference date, ${REFERENCE_DATE} (the last complete day; today is ${DEFAULT_TODAY}). Relative ranges always end on the reference date:
+  - "Yesterday" = ${REFERENCE_DATE}. "Last week" = ${addDays(REFERENCE_DATE, -6)} through ${REFERENCE_DATE}. "Last X days" = the reference date minus (X − 1) days through ${REFERENCE_DATE}.
+  - "Last X weeks" = the reference date minus (7×X − 1) days through ${REFERENCE_DATE} (for example last 8 weeks = ${addDays(REFERENCE_DATE, -55)} through ${REFERENCE_DATE}).
+  - "This month" = ${REFERENCE_DATE.slice(0, 8)}01 through ${REFERENCE_DATE}. "Last month" = the 1st through the last day of the month before.
   - A named month = its 1st through its last day, in 2025 unless stated.
   - "Back to school" = 2025-07-15 through 2025-09-06. "Halloween" = 2025-10-01 through 2025-10-31.
   - "Back to school and Halloween" together = 2025-07-01 through 2025-10-31.

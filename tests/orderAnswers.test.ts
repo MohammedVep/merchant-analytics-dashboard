@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AskEvent } from "../src/lib/agent";
+import { resolvePreset } from "../src/lib/dates";
 import * as m from "../src/lib/metrics";
 import { askAboutOrders, ORDER_TOOLS } from "../src/lib/orderAnswers";
 
@@ -45,13 +46,31 @@ test("per-day lines add up to the existing totals", () => {
   assert.equal(m.getDailyOrders(...OCT).points.length, 27);
 });
 
-test("weekly sales bars add up to total sales, weeks counted from the start date", () => {
+test("weekly sales: weeks count back from the reference date 2025-10-27 and add up to total sales", () => {
   const w = m.getWeeklySales(...OCT);
-  assert.equal(w.rows.length, 4);
-  assert.equal(w.rows[0].label, "2025-10-01 to 2025-10-07");
-  assert.equal(w.rows[3].label, "2025-10-22 to 2025-10-27");
+  assert.deepEqual(
+    w.rows.map((r) => r.label),
+    ["2025-10-01 to 2025-10-06", "2025-10-07 to 2025-10-13", "2025-10-14 to 2025-10-20", "2025-10-21 to 2025-10-27"],
+  );
   const sum = Math.round(w.rows.reduce((a, r) => a + r.value, 0) * 100) / 100;
   assert.equal(sum, m.getTotalSales(...OCT).value);
+  // The first week is cut by the range start, so it is noted as partial.
+  assert.match(w.notes.join(" "), /Weeks count back from 2025-10-27\. Partial weeks: 2025-10-01 to 2025-10-06 \(6 days\)/);
+});
+
+test("weekly sales: the latest bar is exactly last week, whatever the range start", () => {
+  const lastWeek = resolvePreset("last_week");
+  for (const start of ["2025-05-01", "2025-09-02", "2025-10-01", "2025-10-19"]) {
+    const w = m.getWeeklySales(start, "2025-10-27");
+    assert.equal(w.rows.at(-1)!.label, `${lastWeek.startDate} to ${lastWeek.endDate}`, start);
+    assert.equal(w.rows.at(-1)!.value, m.getTotalSales(lastWeek.startDate, lastWeek.endDate).value, start);
+  }
+  // Last 8 weeks are 8 whole weeks with no partial note.
+  const eight = m.getWeeklySales("2025-09-02", "2025-10-27");
+  assert.equal(eight.rows.length, 8);
+  assert.equal(eight.notes.length, 0);
+  // A range past the reference date keeps the same week grid.
+  assert.deepEqual(m.getWeeklySales("2025-10-21", "2025-10-31").rows.map((r) => r.label), ["2025-10-21 to 2025-10-27", "2025-10-28 to 2025-10-31"]);
 });
 
 test("returns by category uses return date and adds up to returns", () => {

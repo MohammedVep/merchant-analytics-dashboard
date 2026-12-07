@@ -1,17 +1,18 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { ask, type AskEvent } from "@/lib/agent";
-import { isIsoDate, serverToday } from "@/lib/dates";
+import { serverToday } from "@/lib/dates";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
 
-/** POST /api/ask {question, today?} → newline-delimited JSON stream of AskEvent. */
+/** POST /api/ask {question} → newline-delimited JSON stream of AskEvent. */
 export async function POST(req: Request) {
-  const body = (await req.json().catch(() => ({}))) as { question?: unknown; today?: unknown };
+  const body = (await req.json().catch(() => ({}))) as { question?: unknown };
   const question = typeof body.question === "string" ? body.question.trim().slice(0, 1000) : "";
   if (!question) return Response.json({ error: "question is required" }, { status: 400 });
-  const today = isIsoDate(body.today) ? body.today : serverToday();
+  // Fixed: ranges always count back from the reference date 2025-10-27.
+  const today = serverToday();
 
   const encoder = new TextEncoder();
   const stream = new ReadableStream<Uint8Array>({

@@ -2,10 +2,26 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { test } from "node:test";
 import { DATA_FILE, loadOrders } from "../src/lib/data";
-import { DateRangeError, resolvePreset } from "../src/lib/dates";
+import { DateRangeError, DEFAULT_TODAY, REFERENCE_DATE, resolvePreset, serverToday, weekEndOnReferenceGrid } from "../src/lib/dates";
 import * as m from "../src/lib/metrics";
 
 const FULL = ["2025-05-01", "2025-10-31"] as const;
+
+test("the reference date is fixed at 2025-10-27 and rules count back from it", () => {
+  assert.equal(REFERENCE_DATE, "2025-10-27");
+  assert.equal(DEFAULT_TODAY, "2025-10-28");
+  // No env var or clock can move it.
+  process.env.DASHBOARD_TODAY = "2024-01-15";
+  assert.equal(serverToday(), "2025-10-28");
+  delete process.env.DASHBOARD_TODAY;
+  assert.deepEqual(resolvePreset("last_week"), { startDate: "2025-10-21", endDate: "2025-10-27" });
+  assert.deepEqual(resolvePreset("this_month"), { startDate: "2025-10-01", endDate: "2025-10-27" });
+  assert.deepEqual(resolvePreset("yesterday"), { startDate: "2025-10-27", endDate: "2025-10-27" });
+  assert.equal(weekEndOnReferenceGrid("2025-10-21"), "2025-10-27");
+  assert.equal(weekEndOnReferenceGrid("2025-10-27"), "2025-10-27");
+  assert.equal(weekEndOnReferenceGrid("2025-10-01"), "2025-10-06");
+  assert.equal(weekEndOnReferenceGrid("2025-10-28"), "2025-11-03");
+});
 
 test("loads every CSV row, returned rows included, nothing added", () => {
   const dataLines = fs.readFileSync(DATA_FILE, "utf8").trim().split(/\r?\n/).length - 1;
