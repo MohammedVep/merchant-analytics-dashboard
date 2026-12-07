@@ -362,6 +362,31 @@ export function getReturnsByCategory(startDate: string, endDate: string): Breakd
   };
 }
 
+/**
+ * Returns by product: returned line items grouped by product_title (e.g. Alpine Down Parka),
+ * return_date in range, with dollars refunded and units returned. The same rows as
+ * getReturnedItems, counted per product, so a merchant sees which items to reorder or pull.
+ */
+export function getReturnsByProduct(startDate: string, endDate: string): BreakdownResult {
+  const r = assertRange(startDate, endDate);
+  const rows = byReturnDate(r);
+  const refunds = new Map<string, number>();
+  const units = new Map<string, number>();
+  for (const o of rows) {
+    refunds.set(o.productTitle, (refunds.get(o.productTitle) ?? 0) + o.refundAmount);
+    units.set(o.productTitle, (units.get(o.productTitle) ?? 0) + o.quantity);
+  }
+  return {
+    kind: "breakdown",
+    unit: "count",
+    rows: groupSum(rows, (o) => o.productTitle, () => 1).map((row) => {
+      const u = units.get(row.label) ?? 0;
+      return { ...row, secondary: `${u} unit${u === 1 ? "" : "s"} · $${cents(refunds.get(row.label) ?? 0).toFixed(2)} refunded` };
+    }),
+    ...base("returns_by_product", r, "return_date", rows.length),
+  };
+}
+
 /** Fulfillment by order: one table row per line item ordered in range, with its fulfillment status. */
 export function getFulfillmentByOrder(startDate: string, endDate: string): TableResult {
   const r = assertRange(startDate, endDate);
@@ -399,6 +424,7 @@ export const METRICS = {
   daily_net_sales: { fn: getDailyNetSales, label: "Net sales per day", description: "Sales by order date minus refunds by return date, per day." },
   daily_orders: { fn: getDailyOrders, label: "Orders per day", description: "Number of orders placed (processed) per day." },
   daily_returns: { fn: getDailyReturns, label: "Returns per day", description: "Items sent back per return date." },
+  returns_by_product: { fn: getReturnsByProduct, label: "Returns by product", description: "Items sent back grouped by product (e.g. Alpine Down Parka), by return date, with units and dollars refunded." },
   returns_by_category: { fn: getReturnsByCategory, label: "Returns by category", description: "Items sent back grouped by product category, by return date, with dollars refunded." },
   fulfillment_by_order: { fn: getFulfillmentByOrder, label: "Fulfillment by order", description: "One row per item ordered in the range, with its fulfillment status." },
 } as const satisfies Record<string, { fn: (s: string, e: string) => MetricResult; label: string; description: string }>;

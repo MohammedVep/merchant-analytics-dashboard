@@ -64,10 +64,15 @@ export const ORDER_TOOLS = {
     chart: "line",
     description: "Returns: items sent back per return date, as a line. Use for \"how are returns doing\", \"returns over time\", \"when did things come back\".",
   },
+  returns_by_product: {
+    metric: "returns_by_product",
+    chart: "bar",
+    description: "Returns by product: one bar per product (e.g. Alpine Down Parka) with how many were sent back, plus units and dollars refunded, by return date. Use for \"show returns by product\", \"which products came back\", \"most returned product\", \"what should I reorder or pull\".",
+  },
   returned_by_category: {
     metric: "returns_by_category",
     chart: "bar",
-    description: "Returned items by product category, by return date, with dollars refunded. Use for \"show returns by product\", \"what got returned\", \"most returned\", \"returns by category\".",
+    description: "Returned items by product category (Outerwear, Tops and so on), by return date, with dollars refunded. Use for \"returns by category\" or \"which category gets returned most\". For individual products use returns_by_product.",
   },
   returns_by_reason: {
     metric: "returns_by_reason",
@@ -85,7 +90,7 @@ Products in the data by category: ${catalog()}.
 Rules:
 - Make exactly ONE tool call per question, with one exact start_date and end_date. The tool's result is shown to the merchant as a chart, so pick the tool whose chart answers the question. Never call two tools.
 - If the merchant names no dates, use the whole spreadsheet: ${DATASET_COVERAGE.start} to ${DATASET_COVERAGE.end}.
-- "Show returns by product" or "most returned products": use returned_by_category (returns are charted by product category).
+- "Show returns by product", "which products came back" or "most returned product": use returns_by_product (one bar per product name). Use returned_by_category only when the merchant asks about categories.
 - If no tool fits (for example ad spend or ROAS), make no call and say the spreadsheet can't answer it.
 - Every number you state must come from the tool result. Never estimate or invent numbers.
 - Turn the merchant's words into exact dates by counting back from the fixed reference date, ${REFERENCE_DATE}. Treat it as today: relative ranges run from y days before it to the day before it (${REFERENCE_YESTERDAY}) and never include ${REFERENCE_DATE} itself:

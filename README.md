@@ -86,6 +86,7 @@ Each metric is a separate function in `src/lib/metrics.ts` with the signature `(
 | `daily_net_sales` | `getDailyNetSales` | sales per order date − refunds per return date | order + return date |
 | `daily_orders` | `getDailyOrders` | distinct orders placed per day | order date |
 | `daily_returns` | `getDailyReturns` | returned line items per day | **return date** |
+| `returns_by_product` | `getReturnsByProduct` | returned line items by product name (+ units, $ refunded) | **return date** |
 | `returns_by_category` | `getReturnsByCategory` | returned line items by product category (+ $ refunded) | **return date** |
 | `fulfillment_by_order` | `getFulfillmentByOrder` | one row per line item with its fulfillment status | order date |
 
@@ -116,7 +117,7 @@ As soon as a question is sent, a box appears **where the chart will go**. It use
 |---|---|
 | ![Sales by week: getting your chart ready](docs/screenshots/sales-by-week-loading.png) | ![Sales by week: bar chart](docs/screenshots/sales-by-week-chart.png) |
 | ![Orders per day: getting your chart ready](docs/screenshots/orders-per-day-loading.png) | ![Orders per day: line chart](docs/screenshots/orders-per-day-chart.png) |
-| ![Returns by product: getting your chart ready (dark mode)](docs/screenshots/returns-by-product-loading.png) | ![Returns by product category: bar chart (dark mode)](docs/screenshots/returns-by-product-chart.png) |
+| ![Returns by product: getting your chart ready (dark mode)](docs/screenshots/returns-by-product-loading.png) | ![Returns by product: bar chart naming each product (dark mode)](docs/screenshots/returns-by-product-chart.png) |
 
 These are real screenshots of `/ask-about-orders` (reference date 2025-10-27). In all three, the chart's card starts at exactly the same position as the loading box.
 
@@ -135,10 +136,11 @@ These are real screenshots of `/ask-about-orders` (reference date 2025-10-27). I
 | Loyalty / customer mix | `loyalty` | `getCustomerMix` | **Bar** | Two bars (first-time vs repeat orders) show the loyalty split directly. |
 | Fulfillment status | `fulfillment_status` | `getFulfillmentByOrder` | **Table** | Merchants act on specific orders, so each item gets its own row with its status. |
 | Returns | `returns` | `getDailyReturns` | **Line** | Returns by return date over time show when items came back. |
-| Returned items / returns by product | `returned_by_category` | `getReturnsByCategory` | **Bar** | Bars per product category show what gets returned most. |
+| Returns by product | `returns_by_product` | `getReturnsByProduct` | **Bar** | One bar per product name (e.g. Alpine Down Parka) shows exactly which items to reorder or pull. |
+| Returns by category | `returned_by_category` | `getReturnsByCategory` | **Bar** | Bars per product category show which kind of product gets returned most. |
 | Returns by reason | `returns_by_reason` | `getReturnsByReason` | **Bar** | Bars per reason show why items come back (sizing, defects and so on). |
 
-"Show returns by product" charts the **number of returns by product category**.
+"Show returns by product" charts the **number of returns for each product by name**, with units and dollars refunded in the tooltip (for example Alpine Down Parka: 3 returns, $657.00 refunded). "Returns by category" still charts Outerwear, Tops and so on.
 
 Every bar and line chart has a hover tooltip and a **Show as table** toggle with the exact values. Line charts show the total above the chart. Every chart says which date it counts by (order date or return date) and how many spreadsheet rows matched.
 
@@ -154,7 +156,9 @@ Every bar and line chart has a hover tooltip and a **Show as table** toggle with
 |---|---|---|
 | Sales by week for the last 8 weeks | `sales(2025-09-01, 2025-10-26)` | Bar: 8 weeks, $2,310.15 total, $543.50 last week |
 | How many orders did we process per day in October? | `orders(2025-10-01, 2025-10-31)` | Line: 13 orders, at most 1 per day |
-| Show returns by product | `returned_by_category(2025-05-01, 2025-10-31)` | Bar: Outerwear 6 of 8 returns |
+| Show returns by product | `returns_by_product(2025-05-01, 2025-10-31)` | Bar: Alpine Down Parka 3, Northridge Insulated Jacket 2, three others 1 each |
+| Which category gets returned most? | `returned_by_category(2025-05-01, 2025-10-31)` | Bar: Outerwear 6 of 8 returns |
+| What should I pull or reorder based on returns last week? | `returns_by_product(2025-10-20, 2025-10-26)` | Bar: Alpine Down Parka 3 ($657.00 refunded), Northridge Insulated Jacket 1 |
 | Why are customers returning items? | `returns_by_reason(2025-05-01, 2025-10-31)` | Bar: sizing (too large + too small) leads |
 | Which orders are still unfulfilled? | `fulfillment_status(2025-05-01, 2025-10-31)` | Table: #2917, #2988, #3149 unfulfilled |
 | How many units did we sell last week? | `units_sold(2025-10-20, 2025-10-26)` | Metric card: 7 |
@@ -244,6 +248,46 @@ The route returns `503` if `OPENROUTER_API_KEY` or `OPENROUTER_MODEL` is missing
 
 Code: `src/lib/chat.ts` (tools, prompt, SSE parsing, one-call loop) and `src/app/api/chat/route.ts`. Tests: `tests/chat.test.ts` uses a fake OpenRouter stream, so it needs no API key.
 
+## Live acceptance check
+
+After a new deploy, run the acceptance questions against the live URL:
+
+```bash
+npm run check:live -- https://<deployment>.vercel.app
+# or: LIVE_URL=https://<deployment>.vercel.app npm run check:live
+# one question only: npm run check:live -- <url> --only="last week"
+```
+
+`scripts/check-live.ts` posts each question in `scripts/acceptance.ts` to `/api/ask-about-orders` and reads the NDJSON stream. For every question it checks:
+
+- **exactly one tool call**, with the expected tool (or none, for ROAS),
+- the **exact start and end dates** (from the fixed reference date 2025-10-27),
+- the **numbers in the tool result** against the reference numbers,
+- that there is a written answer. If the answer doesn't mention a key number (like `543.50`), that's reported as a warning only, because the model's wording varies.
+
+| Question | Expected tool call | Reference numbers checked |
+|---|---|---|
+| What were sales last week? | `sales(2025-10-20, 2025-10-26)` | total $543.50 |
+| How many units did we sell last week? | `units_sold(2025-10-20, 2025-10-26)` | 7 units |
+| Sales by week for the last 8 weeks | `sales(2025-09-01, 2025-10-26)` | 8 weeks, $2,310.15 total, last week bar $543.50 |
+| How is net sales trending this month? | `net_sales(2025-10-01, 2025-10-26)` | $1,158.11 |
+| How many orders did we process per day in October? | `orders(2025-10-01, 2025-10-31)` | 13 orders |
+| Show returns by product | `returns_by_product(2025-05-01, 2025-10-31)` | Alpine Down Parka 3, Northridge Insulated Jacket 2, 8 in all |
+| Which category gets returned most? | `returned_by_category(2025-05-01, 2025-10-31)` | Outerwear 6 |
+| Why are customers returning items? | `returns_by_reason(2025-05-01, 2025-10-31)` | 8 returns |
+| Which orders are still unfulfilled? | `fulfillment_status(2025-05-01, 2025-10-31)` | 28 line items, 4 unfulfilled |
+| Are loyal customers coming back over back to school and Halloween? | `loyalty(2025-07-01, 2025-10-31)` | 7 repeat, 10 first-time orders |
+| What was my ROAS last week? | no tool call | — |
+
+Each run is saved to `live-checks/<timestamp>.json` (and `live-checks/latest.json`), with every question's tool call, numbers, answer and the full event stream. That folder is git-ignored. The exit code is `0` when every question passes, `1` when any fails and `2` when the check couldn't run.
+
+**Protected previews.** Vercel previews are behind Vercel login. The script handles this two ways:
+
+- If you are logged in with the Vercel CLI in this (linked) folder, it falls back to `vercel curl`.
+- In CI, set `VERCEL_AUTOMATION_BYPASS_SECRET` (Project Settings → Deployment Protection → Protection Bypass for Automation) and it sends the bypass header.
+
+`npm test` (`tests/acceptance.test.ts`) checks every reference number in the list against the spreadsheet, so the live check can't drift from the data. It also checks that a wrong total, wrong dates, wrong tool or extra call fails.
+
 ## Project layout
 
 ```
@@ -265,6 +309,9 @@ src/app/page.tsx         dashboard (range picker + overview cards)
 src/components/          MetricCard (KPI / bar / area / table), AskPanel, OrderChart (bar / line / card / table)
 tests/metrics.test.ts    rule + data tests against the real CSV
 tests/chat.test.ts       OpenRouter chat tests (fake stream, no key needed)
+tests/acceptance.test.ts acceptance reference numbers vs the spreadsheet + check logic
+scripts/acceptance.ts    acceptance questions, expected tool calls and reference numbers
+scripts/check-live.ts    npm run check:live: run the acceptance questions against a deployed URL
 tests/orderAnswers.test.ts  chart mapping + new metric totals + chart page stream
 ```
 
@@ -298,6 +345,7 @@ The overview works without an API key. The chat needs `OPENROUTER_API_KEY` and `
 | `npm run dev` | Development server |
 | `npm run build` / `npm start` | Production build / server |
 | `npm test` | Runs the rule and data tests (`node:test` via `tsx`) |
+| `npm run check:live -- <url>` | Runs the acceptance questions against a deployed URL (see [Live acceptance check](#live-acceptance-check)) |
 | `npm run lint` | ESLint |
 | `npm run typecheck` | Generates Next route types, then runs `tsc --noEmit` |
 

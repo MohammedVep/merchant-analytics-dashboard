@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { AskEvent } from "../src/lib/agent";
 import { resolvePreset } from "../src/lib/dates";
 import * as m from "../src/lib/metrics";
-import { askAboutOrders, ORDER_TOOLS } from "../src/lib/orderAnswers";
+import { askAboutOrders, ORDER_TOOLS, orderAnswersPrompt } from "../src/lib/orderAnswers";
 
 const FULL = ["2025-05-01", "2025-10-31"] as const;
 const OCT = ["2025-10-01", "2025-10-27"] as const;
@@ -22,6 +22,7 @@ test("each tool runs the agreed metric and chart type", () => {
     loyalty: ["customer_mix", "bar"],
     fulfillment_status: ["fulfillment_by_order", "table"],
     returns: ["daily_returns", "line"],
+    returns_by_product: ["returns_by_product", "bar"],
     returned_by_category: ["returns_by_category", "bar"],
     returns_by_reason: ["returns_by_reason", "bar"],
   };
@@ -93,8 +94,8 @@ test("fulfillment table has one row per line item ordered in range", () => {
 test("the chat page stream carries the chart type with the result", async () => {
   const bodies: { tools: { function: { name: string } }[] }[] = [];
   const replies = [
-    [{ choices: [{ delta: { tool_calls: [{ index: 0, id: "c1", function: { name: "returned_by_category", arguments: '{"start_date":"2025-05-01","end_date":"2025-10-31"}' } }] } }] }],
-    [{ choices: [{ delta: { content: "Outerwear had the most returns." } }] }],
+    [{ choices: [{ delta: { tool_calls: [{ index: 0, id: "c1", function: { name: "returns_by_product", arguments: '{"start_date":"2025-05-01","end_date":"2025-10-31"}' } }] } }] }],
+    [{ choices: [{ delta: { content: "Alpine Down Parka had the most returns." } }] }],
   ];
   const fetchImpl = (async (_u: unknown, init?: RequestInit) => {
     bodies.push(JSON.parse(String(init?.body)));
@@ -110,8 +111,39 @@ test("the chat page stream carries the chart type with the result", async () => 
   const result = events.find((e) => e.type === "tool_result");
   assert.ok(result && result.type === "tool_result");
   assert.equal(result.chart, "bar");
-  assert.equal(result.result.metric, "returns_by_category");
+  assert.equal(result.result.metric, "returns_by_product");
   assert.equal(events.filter((e) => e.type === "tool_call").length, 1);
+});
+
+test("returns by product names the real products, with real return counts", () => {
+  const all = m.getReturnsByProduct("2025-05-01", "2025-10-31");
+  assert.deepEqual(
+    all.rows.map((r) => [r.label, r.value]),
+    [
+      ["Alpine Down Parka", 3],
+      ["Northridge Insulated Jacket", 2],
+      ["Harbor Rain Shell", 1],
+      ["Organic Cotton Tee", 1],
+      ["Utility Chino", 1],
+    ],
+  );
+  assert.equal(all.rows[0].secondary, "3 units · $657.00 refunded");
+  assert.equal(all.dateBasis, "return_date");
+  // Same rows as the returned-items list, counted per product.
+  const items = m.getReturnedItems("2025-05-01", "2025-10-31");
+  assert.equal(all.rows.reduce((a, r) => a + r.value, 0), items.rows.length);
+  assert.equal(items.rows.filter((r) => r[3] === "Alpine Down Parka").length, 3);
+  // Last week (2025-10-20 to 2025-10-26, by return date): all 3 parkas came back then.
+  assert.deepEqual(m.getReturnsByProduct("2025-10-20", "2025-10-26").rows.map((r) => [r.label, r.value]), [["Alpine Down Parka", 3], ["Northridge Insulated Jacket", 1]]);
+  // By return date only: #1188 Harbor Rain Shell was ordered in May, returned 2025-07-08.
+  assert.equal(m.getReturnsByProduct("2025-05-01", "2025-05-31").rows.length, 0);
+  assert.deepEqual(m.getReturnsByProduct("2025-07-01", "2025-07-31").rows.map((r) => r.label), ["Harbor Rain Shell"]);
+});
+
+test("the prompt sends product questions to returns_by_product and category questions to returned_by_category", () => {
+  const p = orderAnswersPrompt();
+  assert.match(p, /"Show returns by product".*use returns_by_product/);
+  assert.match(ORDER_TOOLS.returned_by_category.description, /For individual products use returns_by_product/);
 });
 
 test("tool_call tells the page which chart is coming, before the result", async () => {
