@@ -2,7 +2,7 @@
  * Pure helpers for the live acceptance check: send a question, read the NDJSON
  * stream, and compare the tool call and its numbers with the reference numbers.
  */
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import type { AskEvent } from "../src/lib/agent";
 import type { Acceptance } from "./acceptance";
 
@@ -101,18 +101,24 @@ export function fetchTransport(bypassSecret?: string): Transport {
  * user with access to the project. Needs the Vercel CLI and a linked project folder.
  */
 export function vercelCliTransport(cwd: string): Transport {
-  return async (baseUrl, path, body) => {
-    const out = spawnSync(
-      "vercel",
-      ["curl", path, "--deployment", baseUrl, "--yes", "-s", "-X", "POST", "-H", "Content-Type: application/json", "--data", body],
-      { cwd, encoding: "utf8", maxBuffer: 50 * 1024 * 1024 },
-    );
-    if (out.error) throw out.error;
-    const text = out.stdout ?? "";
-    // vercel curl prints only the body; a protection page means access was refused.
-    const status = /"code"\s*:\s*"40[13]"|Protected deployment/.test(text) ? 401 : out.status === 0 ? 200 : 500;
-    return { status, text };
-  };
+  return (baseUrl, path, body) =>
+    new Promise((resolve, reject) => {
+      // Async spawn, so several questions can run at once.
+      const child = spawn(
+        "vercel",
+        ["curl", path, "--deployment", baseUrl, "--yes", "-s", "-X", "POST", "-H", "Content-Type: application/json", "--data", body],
+        { cwd },
+      );
+      let text = "";
+      child.stdout.setEncoding("utf8").on("data", (d: string) => (text += d));
+      child.stderr.resume();
+      child.on("error", reject);
+      child.on("close", (code) => {
+        // vercel curl prints only the body; a protection page means access was refused.
+        const status = /"code"\s*:\s*"40[13]"|Protected deployment/.test(text) ? 401 : code === 0 ? 200 : 500;
+        resolve({ status, text });
+      });
+    });
 }
 
 /** True when a response is Vercel's login/protection wall rather than the app. */
