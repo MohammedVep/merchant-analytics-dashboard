@@ -7,20 +7,20 @@ import * as m from "../src/lib/metrics";
 
 const FULL = ["2025-05-01", "2025-10-31"] as const;
 
-test("the reference date is fixed at 2025-10-27 and rules count back from it", () => {
+test("the reference date is fixed at 2025-10-27; ranges run from y days before it to the day before it", () => {
   assert.equal(REFERENCE_DATE, "2025-10-27");
-  assert.equal(DEFAULT_TODAY, "2025-10-28");
+  assert.equal(DEFAULT_TODAY, "2025-10-27");
   // No env var or clock can move it.
   process.env.DASHBOARD_TODAY = "2024-01-15";
-  assert.equal(serverToday(), "2025-10-28");
+  assert.equal(serverToday(), "2025-10-27");
   delete process.env.DASHBOARD_TODAY;
-  assert.deepEqual(resolvePreset("last_week"), { startDate: "2025-10-21", endDate: "2025-10-27" });
-  assert.deepEqual(resolvePreset("this_month"), { startDate: "2025-10-01", endDate: "2025-10-27" });
-  assert.deepEqual(resolvePreset("yesterday"), { startDate: "2025-10-27", endDate: "2025-10-27" });
-  assert.equal(weekEndOnReferenceGrid("2025-10-21"), "2025-10-27");
-  assert.equal(weekEndOnReferenceGrid("2025-10-27"), "2025-10-27");
-  assert.equal(weekEndOnReferenceGrid("2025-10-01"), "2025-10-06");
-  assert.equal(weekEndOnReferenceGrid("2025-10-28"), "2025-11-03");
+  assert.deepEqual(resolvePreset("last_week"), { startDate: "2025-10-20", endDate: "2025-10-26" });
+  assert.deepEqual(resolvePreset("this_month"), { startDate: "2025-10-01", endDate: "2025-10-26" });
+  assert.deepEqual(resolvePreset("yesterday"), { startDate: "2025-10-26", endDate: "2025-10-26" });
+  assert.equal(weekEndOnReferenceGrid("2025-10-20"), "2025-10-26");
+  assert.equal(weekEndOnReferenceGrid("2025-10-26"), "2025-10-26");
+  assert.equal(weekEndOnReferenceGrid("2025-10-01"), "2025-10-05");
+  assert.equal(weekEndOnReferenceGrid("2025-10-27"), "2025-11-02");
 });
 
 test("loads every CSV row, returned rows included, nothing added", () => {
@@ -104,13 +104,19 @@ test("last week (as of 2025-10-28) on real rows", () => {
 });
 
 test("README reference numbers", () => {
-  const thisMonth = resolvePreset("this_month", "2025-10-28");
-  assert.equal(m.getTotalSales(thisMonth.startDate, thisMonth.endDate).value, 2261.25);
-  assert.equal(m.getOrderCount(thisMonth.startDate, thisMonth.endDate).value, 13);
-  assert.equal(m.getRefunds(thisMonth.startDate, thisMonth.endDate).value, 994.94);
-  assert.equal(m.getReturns(thisMonth.startDate, thisMonth.endDate).value, 6);
-  const lastWeek = resolvePreset("last_week", "2025-10-28");
-  assert.equal(m.getReturns(lastWeek.startDate, lastWeek.endDate).value, 5);
+  // Defaults = the fixed reference date 2025-10-27.
+  const thisMonth = resolvePreset("this_month");
+  assert.deepEqual(thisMonth, { startDate: "2025-10-01", endDate: "2025-10-26" });
+  assert.equal(m.getTotalSales(thisMonth.startDate, thisMonth.endDate).value, 2079.05);
+  assert.equal(m.getOrderCount(thisMonth.startDate, thisMonth.endDate).value, 12);
+  assert.equal(m.getRefunds(thisMonth.startDate, thisMonth.endDate).value, 920.94);
+  assert.equal(m.getReturns(thisMonth.startDate, thisMonth.endDate).value, 5);
+  const lastWeek = resolvePreset("last_week");
+  assert.deepEqual(lastWeek, { startDate: "2025-10-20", endDate: "2025-10-26" });
+  assert.equal(m.getTotalSales(lastWeek.startDate, lastWeek.endDate).value, 543.5);
+  assert.equal(m.getOrderCount(lastWeek.startDate, lastWeek.endDate).value, 4);
+  assert.equal(m.getRefunds(lastWeek.startDate, lastWeek.endDate).value, 792.15);
+  assert.equal(m.getReturns(lastWeek.startDate, lastWeek.endDate).value, 4);
   assert.equal(m.getTotalSales(...FULL).value, 3098.35);
   assert.equal(m.getOrderCount(...FULL).value, 20);
   assert.equal(m.getRefunds(...FULL).value, 1116.94);

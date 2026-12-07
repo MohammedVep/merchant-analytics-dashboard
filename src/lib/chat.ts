@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { AskEvent } from "./agent";
 import { DATASET_COVERAGE, DATASET_NAME, loadOrders } from "./data";
-import { addDays, DateRangeError, DEFAULT_TODAY, REFERENCE_DATE } from "./dates";
+import { addDays, DateRangeError, REFERENCE_DATE, REFERENCE_YESTERDAY } from "./dates";
 import { METRICS, runMetric, type MetricName, type MetricResult } from "./metrics";
 
 /**
@@ -116,11 +116,11 @@ Rules:
 - Make exactly ONE tool call per question, with one exact start_date and end_date. Pick the single tool and the single date range that best answer it. Never call two tools and never call the same tool twice. If the question needs two periods or two metrics, answer the part one call can cover, then say the merchant can ask a follow-up for the rest.
 - If no tool fits (for example ad spend or ROAS), make no call and say the data cannot answer it.
 - Every number you state must come from the tool result. Never estimate or invent numbers.
-- Turn the merchant's words into exact dates by counting back from the fixed reference date, ${REFERENCE_DATE} (the last complete day; today is ${DEFAULT_TODAY}). Relative ranges always end on the reference date:
-  - "Yesterday" = ${REFERENCE_DATE}.
-  - "Last week" = ${addDays(REFERENCE_DATE, -6)} through ${REFERENCE_DATE} (the reference date and the 6 days before it).
-  - "Last X days" = the reference date minus (X − 1) days through ${REFERENCE_DATE}.
-  - "This month" = ${REFERENCE_DATE.slice(0, 8)}01 through ${REFERENCE_DATE}.
+- Turn the merchant's words into exact dates by counting back from the fixed reference date, ${REFERENCE_DATE}. Treat it as today: relative ranges run from y days before it to the day before it (${REFERENCE_YESTERDAY}) and never include ${REFERENCE_DATE} itself:
+  - "Yesterday" = ${REFERENCE_YESTERDAY}.
+  - "Last week" = ${addDays(REFERENCE_DATE, -7)} through ${REFERENCE_YESTERDAY} (7 days before the reference date to the day before it).
+  - "Last X days" = the reference date minus X days through ${REFERENCE_YESTERDAY}.
+  - "This month" = ${REFERENCE_DATE.slice(0, 8)}01 through ${REFERENCE_YESTERDAY}.
   - "Last month" = the 1st through the last day of the month before the reference date's month.
   - A named month = its 1st through its last day, in 2025 unless stated.
   - "Back to school" season = 2025-07-15 through 2025-09-06.
@@ -134,8 +134,9 @@ Reply in plain words a store owner uses, in 2-5 short sentences: the exact dates
 }
 
 export function userMessage(question: string, today: string): string {
-  const ref = addDays(today, -1);
-  return `Reference date (count back from it): ${ref}. Today is ${today}. Last week = ${addDays(ref, -6)} to ${ref}. This month = ${ref.slice(0, 8)}01 to ${ref}.\n\nQuestion: ${question}`;
+  // `today` is the reference date; ranges end the day before it.
+  const yesterday = addDays(today, -1);
+  return `Reference date (count back from it): ${today}. Yesterday = ${yesterday}. Last week = ${addDays(today, -7)} to ${yesterday}. This month = ${yesterday.slice(0, 8)}01 to ${yesterday}.\n\nQuestion: ${question}`;
 }
 
 /** Extra fields sent to the model only (the card uses the plain MetricResult). */

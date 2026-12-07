@@ -3,11 +3,13 @@
  * store's local calendar; ranges are inclusive on both ends.
  *
  * Every relative range counts back from one fixed reference date,
- * REFERENCE_DATE = 2025-10-27 (the last order date in the spreadsheet and the
- * last complete day). "Today" is always the day after it, 2025-10-28.
- *   - "Yesterday"   = 2025-10-27 .. 2025-10-27   (the reference date)
- *   - "Last week"   = 2025-10-21 .. 2025-10-27   (reference − 6 days .. reference, 7 days)
- *   - "This month"  = 2025-10-01 .. 2025-10-27   (1st of the reference month .. reference)
+ * REFERENCE_DATE = 2025-10-27, which acts as "today". Ranges run from y days
+ * before the reference date to the day before it (2025-10-26), so the
+ * reference date itself is never inside a relative range.
+ *   - "Yesterday"   = 2025-10-26 .. 2025-10-26   (reference − 1)
+ *   - "Last week"   = 2025-10-20 .. 2025-10-26   (reference − 7 .. reference − 1, 7 days)
+ *   - "Last y days" = reference − y .. reference − 1
+ *   - "This month"  = 2025-10-01 .. 2025-10-26   (1st of the reference month .. reference − 1)
  *   - "Last month"  = 2025-09-01 .. 2025-09-30
  */
 
@@ -93,16 +95,19 @@ export function eachDay(range: DateRange): string[] {
 }
 
 /**
- * Fixed reference date: October 27, 2025, the last order date in the
- * spreadsheet. "Last week", "This month" and weekly buckets all count back
- * from it. It is a constant: no env var, clock or request can change it.
+ * Fixed reference date: October 27, 2025. It acts as "today": "Last week",
+ * "This month" and weekly buckets count back from it and end the day before
+ * it (2025-10-26). It is a constant: no env var, clock or request can change it.
  */
 export const REFERENCE_DATE = "2025-10-27";
 
-/** "Today" is the day after the reference date, so relative ranges end on the reference date. */
-export const DEFAULT_TODAY = "2025-10-28";
+/** The day before the reference date (2025-10-26): every relative range ends here. */
+export const REFERENCE_YESTERDAY = addDays(REFERENCE_DATE, -1);
 
-/** Always the fixed "today" (2025-10-28); the reference date is the day before. */
+/** "Today" for the date rules is the reference date itself. */
+export const DEFAULT_TODAY = REFERENCE_DATE;
+
+/** Always the fixed reference date, 2025-10-27. */
 export function serverToday(): string {
   return DEFAULT_TODAY;
 }
@@ -114,10 +119,11 @@ export function daysBetween(a: string, b: string): number {
 
 /**
  * The last day of the 7-day week that contains `date`, where weeks are counted
- * back from REFERENCE_DATE: one week ends on 2025-10-27, the one before on
- * 2025-10-20, and so on (and forward: 2025-11-03, …).
+ * back from the reference date: one week is "last week", ending on 2025-10-26
+ * (the day before REFERENCE_DATE), the one before ends on 2025-10-19, and so on
+ * (and forward: 2025-11-02, …).
  */
 export function weekEndOnReferenceGrid(date: string): string {
-  const offset = ((daysBetween(date, REFERENCE_DATE) % 7) + 7) % 7;
+  const offset = ((daysBetween(date, REFERENCE_YESTERDAY) % 7) + 7) % 7;
   return addDays(date, offset);
 }

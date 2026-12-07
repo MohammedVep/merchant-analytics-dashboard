@@ -160,7 +160,7 @@ export default function AskAboutOrdersPage() {
           {config && (
             <>
               {" "}Data: {config.dataset} ({config.rowCount} line items, {config.coverage.start} → {config.coverage.end}). Reference date{" "}
-              <span className="font-mono">{config.referenceDate}</span>: &quot;last week&quot; and &quot;this month&quot; count back from it.
+              <span className="font-mono">{config.referenceDate}</span>: &quot;last week&quot; and &quot;this month&quot; count back from it and end the day before it.
             </>
           )}
         </p>

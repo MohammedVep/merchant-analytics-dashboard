@@ -47,30 +47,31 @@ test("per-day lines add up to the existing totals", () => {
 });
 
 test("weekly sales: weeks count back from the reference date 2025-10-27 and add up to total sales", () => {
-  const w = m.getWeeklySales(...OCT);
+  const thisMonth = ["2025-10-01", "2025-10-26"] as const;
+  const w = m.getWeeklySales(...thisMonth);
   assert.deepEqual(
     w.rows.map((r) => r.label),
-    ["2025-10-01 to 2025-10-06", "2025-10-07 to 2025-10-13", "2025-10-14 to 2025-10-20", "2025-10-21 to 2025-10-27"],
+    ["2025-10-01 to 2025-10-05", "2025-10-06 to 2025-10-12", "2025-10-13 to 2025-10-19", "2025-10-20 to 2025-10-26"],
   );
   const sum = Math.round(w.rows.reduce((a, r) => a + r.value, 0) * 100) / 100;
-  assert.equal(sum, m.getTotalSales(...OCT).value);
+  assert.equal(sum, m.getTotalSales(...thisMonth).value);
   // The first week is cut by the range start, so it is noted as partial.
-  assert.match(w.notes.join(" "), /Weeks count back from 2025-10-27\. Partial weeks: 2025-10-01 to 2025-10-06 \(6 days\)/);
+  assert.match(w.notes.join(" "), /Weeks count back from 2025-10-27\. Partial weeks: 2025-10-01 to 2025-10-05 \(5 days\)/);
 });
 
 test("weekly sales: the latest bar is exactly last week, whatever the range start", () => {
   const lastWeek = resolvePreset("last_week");
-  for (const start of ["2025-05-01", "2025-09-02", "2025-10-01", "2025-10-19"]) {
-    const w = m.getWeeklySales(start, "2025-10-27");
+  for (const start of ["2025-05-01", "2025-09-01", "2025-10-01", "2025-10-18"]) {
+    const w = m.getWeeklySales(start, "2025-10-26");
     assert.equal(w.rows.at(-1)!.label, `${lastWeek.startDate} to ${lastWeek.endDate}`, start);
     assert.equal(w.rows.at(-1)!.value, m.getTotalSales(lastWeek.startDate, lastWeek.endDate).value, start);
   }
   // Last 8 weeks are 8 whole weeks with no partial note.
-  const eight = m.getWeeklySales("2025-09-02", "2025-10-27");
+  const eight = m.getWeeklySales("2025-09-01", "2025-10-26");
   assert.equal(eight.rows.length, 8);
   assert.equal(eight.notes.length, 0);
   // A range past the reference date keeps the same week grid.
-  assert.deepEqual(m.getWeeklySales("2025-10-21", "2025-10-31").rows.map((r) => r.label), ["2025-10-21 to 2025-10-27", "2025-10-28 to 2025-10-31"]);
+  assert.deepEqual(m.getWeeklySales("2025-10-20", "2025-10-31").rows.map((r) => r.label), ["2025-10-20 to 2025-10-26", "2025-10-27 to 2025-10-31"]);
 });
 
 test("returns by category uses return date and adds up to returns", () => {
@@ -103,7 +104,7 @@ test("the chat page stream carries the chart type with the result", async () => 
   }) as typeof fetch;
 
   const events: AskEvent[] = [];
-  for await (const e of askAboutOrders("show returns by product", "2025-10-28", { apiKey: "k", model: "m", fetchImpl })) events.push(e);
+  for await (const e of askAboutOrders("show returns by product", "2025-10-27", { apiKey: "k", model: "m", fetchImpl })) events.push(e);
 
   assert.equal(bodies[0].tools.length, Object.keys(ORDER_TOOLS).length);
   const result = events.find((e) => e.type === "tool_result");
@@ -123,7 +124,7 @@ test("tool_call tells the page which chart is coming, before the result", async 
     return new Response(new TextEncoder().encode(text));
   }) as typeof fetch;
   const events: AskEvent[] = [];
-  for await (const e of askAboutOrders("orders per day this month", "2025-10-28", { apiKey: "k", model: "m", fetchImpl })) events.push(e);
+  for await (const e of askAboutOrders("orders per day this month", "2025-10-27", { apiKey: "k", model: "m", fetchImpl })) events.push(e);
   const callAt = events.findIndex((e) => e.type === "tool_call");
   const resultAt = events.findIndex((e) => e.type === "tool_result");
   assert.ok(callAt >= 0 && callAt < resultAt);

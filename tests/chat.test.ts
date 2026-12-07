@@ -66,7 +66,7 @@ test("back to school net sales: one call, real numbers, streamed answer", async 
     sse(toolCallChunks([{ id: "call_1", name: "customer_sales", args: '{"start_date":"2025-07-15","end_date":"2025-09-06"}' }])),
     sse(textChunks("Store-wide net sales ", "for 2025-07-15 to 2025-09-06.")),
   ]);
-  const events = await collect(chat("How are sales of backpacks over back to school?", "2025-10-28", opts(fetchImpl)));
+  const events = await collect(chat("How are sales of backpacks over back to school?", "2025-10-27", opts(fetchImpl)));
 
   const calls = events.filter((e) => e.type === "tool_call");
   assert.equal(calls.length, 1);
@@ -88,7 +88,7 @@ test("loyalty rate is computed for the model from customer mix", async () => {
     sse(toolCallChunks([{ id: "call_1", name: "loyalty_rates", args: '{"start_date":"2025-07-01","end_date":"2025-10-31"}' }])),
     sse(textChunks("ok")),
   ]);
-  await collect(chat("Are loyal customers coming back for back to school and Halloween?", "2025-10-28", opts(fetchImpl)));
+  await collect(chat("Are loyal customers coming back for back to school and Halloween?", "2025-10-27", opts(fetchImpl)));
   const msgs = bodies[1].messages as { role: string; content: string }[];
   const tool = JSON.parse(msgs.find((m) => m.role === "tool")!.content);
   assert.equal(tool.metric, "customer_mix");
@@ -107,7 +107,7 @@ test("extra tool calls are dropped: only the first one runs", async () => {
     ),
     sse(textChunks("done")),
   ]);
-  const events = await collect(chat("returns last week and why", "2025-10-28", opts(fetchImpl)));
+  const events = await collect(chat("returns last week and why", "2025-10-27", opts(fetchImpl)));
   assert.equal(events.filter((e) => e.type === "tool_call").length, 1);
   assert.equal(events.filter((e) => e.type === "tool_result").length, 1);
   assert.ok(events.some((e) => e.type === "tool_error" && e.id === "call_2"));
@@ -117,9 +117,9 @@ test("extra tool calls are dropped: only the first one runs", async () => {
 
 test("last week resolves to 7 days ago through yesterday in the message", async () => {
   const { fetchImpl, bodies } = fakeOpenRouter([sse(textChunks("The data cannot answer ROAS."))]);
-  const events = await collect(chat("what was my ROAS last week", "2025-10-28", opts(fetchImpl)));
+  const events = await collect(chat("what was my ROAS last week", "2025-10-27", opts(fetchImpl)));
   const user = (bodies[0].messages as { role: string; content: string }[]).find((m) => m.role === "user")!;
-  assert.match(user.content, /Reference date \(count back from it\): 2025-10-27\. Today is 2025-10-28\. Last week = 2025-10-21 to 2025-10-27\. This month = 2025-10-01 to 2025-10-27\./);
+  assert.match(user.content, /Reference date \(count back from it\): 2025-10-27\. Yesterday = 2025-10-26\. Last week = 2025-10-20 to 2025-10-26\. This month = 2025-10-01 to 2025-10-26\./);
   assert.equal(events.filter((e) => e.type === "tool_call").length, 0);
   assert.ok(events.some((e) => e.type === "answer"));
   assert.equal(bodies.length, 1);
@@ -130,7 +130,7 @@ test("bad dates come back as a tool error, still only one call", async () => {
     sse(toolCallChunks([{ id: "call_1", name: "customer_returns", args: '{"start_date":"2025-10-27","end_date":"2025-10-21"}' }])),
     sse(textChunks("Those dates are backwards.")),
   ]);
-  const events = await collect(chat("returns", "2025-10-28", opts(fetchImpl)));
+  const events = await collect(chat("returns", "2025-10-27", opts(fetchImpl)));
   assert.ok(events.some((e) => e.type === "tool_error" && /after end_date/.test(e.error)));
   assert.equal(bodies.length, 2);
 });

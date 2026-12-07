@@ -33,18 +33,20 @@ The loader (`src/lib/data.ts`) checks the header and every row's column count, n
 
 All ranges are **inclusive** calendar dates (`YYYY-MM-DD`).
 
-**Reference date: October 27, 2025 (`2025-10-27`).** This is fixed in code as `REFERENCE_DATE` in `src/lib/dates.ts`. It is the last order date in the spreadsheet and the last complete day, and "today" is the day after it (`2025-10-28`). Every relative range **counts back from the reference date** and ends on it. Nothing can change it: there is no env var, no clock, no date picker, and the API ignores any `today` a request sends.
+**Reference date: October 27, 2025 (`2025-10-27`).** This is fixed in code as `REFERENCE_DATE` in `src/lib/dates.ts`, and it acts as "today". Every relative range **counts back from the reference date**: it runs from *y* days before the reference date to the day before it (`2025-10-26`). The reference date itself is never inside a relative range. Nothing can change it: there is no env var, no clock, no date picker, and the API ignores any `today` a request sends.
 
 | Phrase | Rule (counting back from 2025-10-27) | Start | End |
 |---|---|---|---|
-| Yesterday | the reference date | `2025-10-27` | `2025-10-27` |
-| **Last week** | **the reference date and the 6 days before it** | **`2025-10-21`** | **`2025-10-27`** |
-| **This month** | **1st of the reference date's month to the reference date** | **`2025-10-01`** | **`2025-10-27`** |
+| Yesterday | the day before the reference date | `2025-10-26` | `2025-10-26` |
+| **Last week** | **7 days before the reference date to the day before it** | **`2025-10-20`** | **`2025-10-26`** |
+| **This month** | **1st of the reference date's month to the day before the reference date** | **`2025-10-01`** | **`2025-10-26`** |
 | Last month | the whole month before | `2025-09-01` | `2025-09-30` |
-| Last X days | the reference date minus (X − 1) days to the reference date | e.g. last 30 days: `2025-09-28` | `2025-10-27` |
-| Last X weeks | the reference date minus (7×X − 1) days to the reference date | e.g. last 8 weeks: `2025-09-02` | `2025-10-27` |
+| Last y days | y days before the reference date to the day before it | e.g. last 30 days: `2025-09-27` | `2025-10-26` |
+| Last y weeks | 7×y days before the reference date to the day before it | e.g. last 8 weeks: `2025-09-01` | `2025-10-26` |
 
-**Weekly sales count back from the same date.** `getWeeklySales` (`src/lib/metrics.ts`) puts weeks on a grid counted back from **2025-10-27**: one week is always `2025-10-21 → 2025-10-27` (exactly "last week"), the one before is `2025-10-14 → 2025-10-20`, and so on. A week cut off by the start or end of the range is shown as a partial week, with a note. For example, October (`2025-10-01 → 2025-10-27`) gives `10-01 → 10-06` (partial, 6 days), `10-07 → 10-13`, `10-14 → 10-20` and `10-21 → 10-27`.
+Orders and returns dated 2025-10-27 are still in the data (the full export and custom ranges include them). They just fall outside "last week" and "this month".
+
+**Weekly sales count back from the same date.** `getWeeklySales` (`src/lib/metrics.ts`) puts weeks on a grid counted back from the reference date **2025-10-27**: one week is always `2025-10-20 → 2025-10-26` (exactly "last week"), the one before is `2025-10-13 → 2025-10-19`, and so on. A week cut off by the start or end of the range is shown as a partial week, with a note. For example, this month (`2025-10-01 → 2025-10-26`) gives `10-01 → 10-05` (partial, 5 days), `10-06 → 10-12`, `10-13 → 10-19` and `10-20 → 10-26`.
 
 ### Which date each metric filters on
 
@@ -79,7 +81,7 @@ Each metric is a separate function in `src/lib/metrics.ts` with the signature `(
 | `returns` | `getReturns` | returned line items (+ units) | **return date** |
 | `returns_by_reason` | `getReturnsByReason` | returned line items by reason (+ $ refunded) | **return date** |
 | `returned_items` | `getReturnedItems` | row-level list of returns | **return date** |
-| `weekly_sales` | `getWeeklySales` | total sales per 7-day week, weeks counted back from the reference date **2025-10-27** (one week is always `2025-10-21 → 2025-10-27`) | order date |
+| `weekly_sales` | `getWeeklySales` | total sales per 7-day week, weeks counted back from the reference date **2025-10-27** (one week is always last week, `2025-10-20 → 2025-10-26`) | order date |
 | `daily_gross_sales` | `getDailyGrossSales` | gross sales per day | order date |
 | `daily_net_sales` | `getDailyNetSales` | sales per order date − refunds per return date | order + return date |
 | `daily_orders` | `getDailyOrders` | distinct orders placed per day | order date |
@@ -94,7 +96,7 @@ Every result includes the exact `startDate`/`endDate` used, its `dateBasis`, how
 `src/lib/agent.ts` runs a tool-use loop on the Anthropic Messages API (`@anthropic-ai/sdk`):
 
 1. There is **one tool per metric**, generated from the registry. Each tool takes exactly `{ start_date, end_date }` (`strict: true`, no extra properties).
-2. The user message gives the model the fixed reference date (`2025-10-27`) plus the exact "last week" and "this month" ranges counted back from it. The system prompt includes the date rules above and the order-date and return-date rules. It also tells the model that every number it states must come from a tool result.
+2. The user message gives the model the fixed reference date (`2025-10-27`) plus the exact "yesterday" (`2025-10-26`), "last week" (`2025-10-20 → 2025-10-26`) and "this month" (`2025-10-01 → 2025-10-26`) ranges counted back from it. The system prompt includes the date rules above and the order-date and return-date rules. It also tells the model that every number it states must come from a tool result.
 3. The model may call several tools in parallel, for example `get_total_sales(2025-08-01, 2025-08-31)` and `get_total_sales(2025-09-01, 2025-09-30)`. The server checks each tool input with Zod, runs the metric function, and sends all results back in one message. Bad dates go back to the model as tool errors, so it can correct them.
 4. `/api/ask` streams newline-delimited JSON events (`tool_call`, `tool_result`, `answer`, and so on). The UI shows each call (`get_refunds(2025-10-01, 2025-10-27) ✓`) and draws its card as soon as the result arrives.
 
@@ -116,7 +118,7 @@ As soon as a question is sent, a box appears **where the chart will go**. It use
 | ![Orders per day: getting your chart ready](docs/screenshots/orders-per-day-loading.png) | ![Orders per day: line chart](docs/screenshots/orders-per-day-chart.png) |
 | ![Returns by product: getting your chart ready (dark mode)](docs/screenshots/returns-by-product-loading.png) | ![Returns by product category: bar chart (dark mode)](docs/screenshots/returns-by-product-chart.png) |
 
-These are real screenshots of `/ask-about-orders` (today = 2025-10-28). In all three, the chart's card starts at the same position as the loading box (180px from the top of the page).
+These are real screenshots of `/ask-about-orders` (reference date 2025-10-27). In all three, the chart's card starts at exactly the same position as the loading box.
 
 ### Which chart each answer uses
 
@@ -143,20 +145,20 @@ Every bar and line chart has a hover tooltip and a **Show as table** toggle with
 ### Rules
 
 - **One tool call per question**, the same as `/api/chat`. Extra calls are dropped, and the answer is written with `tool_choice: "none"`.
-- Dates count back from the fixed reference date **2025-10-27**: last week = 2025-10-21 → 2025-10-27; this month = 2025-10-01 → 2025-10-27; last X days / last X weeks end on 2025-10-27; back to school = 2025-07-15 → 2025-09-06; Halloween = 2025-10-01 → 2025-10-31; both together = 2025-07-01 → 2025-10-31. With no dates, the whole spreadsheet is used (2025-05-01 → 2025-10-31).
+- Dates count back from the fixed reference date **2025-10-27** and end the day before it: last week = 2025-10-20 → 2025-10-26; this month = 2025-10-01 → 2025-10-26; last y days / last y weeks end on 2025-10-26; back to school = 2025-07-15 → 2025-09-06; Halloween = 2025-10-01 → 2025-10-31; both together = 2025-07-01 → 2025-10-31. With no dates, the whole spreadsheet is used (2025-05-01 → 2025-10-31).
 - Questions the spreadsheet can't answer (ad spend, ROAS) get no chart and a plain "can't answer" reply.
 
-### Examples (real responses, today = 2025-10-28)
+### Examples (real responses, reference date = 2025-10-27)
 
 | Question | Tool call | Chart |
 |---|---|---|
-| Sales by week for the last 8 weeks | `sales(2025-09-02, 2025-10-27)` | Bar: 8 weeks, $725.70 in the latest week |
+| Sales by week for the last 8 weeks | `sales(2025-09-01, 2025-10-26)` | Bar: 8 weeks, $2,310.15 total, $543.50 last week |
 | How many orders did we process per day in October? | `orders(2025-10-01, 2025-10-31)` | Line: 13 orders, at most 1 per day |
 | Show returns by product | `returned_by_category(2025-05-01, 2025-10-31)` | Bar: Outerwear 6 of 8 returns |
 | Why are customers returning items? | `returns_by_reason(2025-05-01, 2025-10-31)` | Bar: sizing (too large + too small) leads |
 | Which orders are still unfulfilled? | `fulfillment_status(2025-05-01, 2025-10-31)` | Table: #2917, #2988, #3149 unfulfilled |
-| How many units did we sell last week? | `units_sold(2025-10-21, 2025-10-27)` | Metric card: 9 |
-| How is net sales trending this month? | `net_sales(2025-10-01, 2025-10-27)` | Line: $1,266.31 total, 4 negative days |
+| How many units did we sell last week? | `units_sold(2025-10-20, 2025-10-26)` | Metric card: 7 |
+| How is net sales trending this month? | `net_sales(2025-10-01, 2025-10-26)` | Line: $1,158.11 total, 4 negative days |
 
 A link like `/ask-about-orders?q=Show%20returns%20by%20product` asks that question when the page opens.
 
@@ -194,26 +196,26 @@ If no tool fits the question (for example ad spend or ROAS), the model makes no 
 
 ### Dates
 
-Every relative range counts back from the fixed reference date **2025-10-27** (see [Date ranges](#date-ranges)). The user message gives the model the reference date and the exact last-week and this-month ranges, so they are never guessed:
+Every relative range counts back from the fixed reference date **2025-10-27** and ends the day before it (see [Date ranges](#date-ranges)). The user message gives the model the reference date and the exact last-week and this-month ranges, so they are never guessed:
 
 | Merchant says | Start | End |
 |---|---|---|
-| Last week (reference date and the 6 days before) | 2025-10-21 | 2025-10-27 |
-| Last X days | 2025-10-27 − (X − 1) days | 2025-10-27 |
-| This month | 2025-10-01 | 2025-10-27 |
+| Last week (7 days before the reference date to the day before it) | 2025-10-20 | 2025-10-26 |
+| Last y days | 2025-10-27 − y days | 2025-10-26 |
+| This month | 2025-10-01 | 2025-10-26 |
 | Back to school | 2025-07-15 | 2025-09-06 |
 | Halloween | 2025-10-01 | 2025-10-31 |
 | Back to school and Halloween | 2025-07-01 | 2025-10-31 |
 
 ### Examples
 
-These are real responses from the route, with today = 2025-10-28:
+These are real responses from the route, with the reference date 2025-10-27:
 
 | Question | Tool call | Answer (short) |
 |---|---|---|
 | How are the sales of backpacks over back to school season? | `customer_sales(2025-07-15, 2025-09-06)` | Store-wide net sales were $220 ($220 sales, $0 refunds). The store's data has no backpack sales. |
 | Are loyal customers returning for back to school and Halloween? | `loyalty_rates(2025-07-01, 2025-10-31)` | 7 repeat-customer orders and 10 first-time orders: a 41.2% loyalty rate. |
-| Which items came back last week? | `customer_returned_items(2025-10-21, 2025-10-27)` | 5 items came back. 3 were Alpine Down Parkas (two sizing, one defective). |
+| Which items came back last week? | `customer_returned_items(2025-10-20, 2025-10-26)` | 4 items came back. 3 were Alpine Down Parkas (two sizing, one defective). |
 
 `getNetSales` covers the whole store and can't be filtered to one product. The system prompt lists the store's real products, so when a merchant asks about something the store doesn't sell (like backpacks), the model gives the store-wide number and says that product isn't in the data.
 
@@ -321,20 +323,20 @@ Body: `{ "question": "How did last week go?" }`. Dates always count back from th
 
 ```json
 {"type":"status","message":"Choosing metrics and date ranges…"}
-{"type":"tool_call","id":"toolu_…","metric":"total_sales","startDate":"2025-10-21","endDate":"2025-10-27"}
+{"type":"tool_call","id":"toolu_…","metric":"total_sales","startDate":"2025-10-20","endDate":"2025-10-26"}
 {"type":"tool_result","id":"toolu_…","result":{ … }}
 {"type":"answer","text":"…"}
 {"type":"done"}
 ```
 
-## Reference numbers (as of 2025-10-28)
+## Reference numbers (reference date 2025-10-27)
 
 These are checked by `npm test` against the real CSV:
 
 | Range | Total sales | Orders | Refunds (by return date) | Returns |
 |---|---|---|---|---|
-| Last week, 2025-10-21 → 10-27 | $725.70 | 5 | $866.15 | 5 |
-| This month, 2025-10-01 → 10-27 | $2,261.25 | 13 | $994.94 | 6 |
+| Last week, 2025-10-20 → 10-26 | $543.50 | 4 | $792.15 | 4 |
+| This month, 2025-10-01 → 10-26 | $2,079.05 | 12 | $920.94 | 5 |
 | Full export, 2025-05-01 → 10-31 | $3,098.35 | 20 | $1,116.94 | 8 |
 
 ## Limitations

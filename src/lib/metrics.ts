@@ -286,7 +286,7 @@ function perDay(r: DateRange, rows: OrderLine[], day: (o: OrderLine) => string, 
 /**
  * Weekly sales: sum of line_total per 7-day week. Weeks are counted back from
  * the fixed reference date REFERENCE_DATE (2025-10-27), so one bar is always
- * exactly "last week" (2025-10-21 to 2025-10-27) and every other bar is a whole
+ * exactly "last week" (2025-10-20 to 2025-10-26) and every other bar is a whole
  * 7-day week before or after it. A week cut by the range's start or end is
  * shown as a partial week and noted.
  */
@@ -394,7 +394,7 @@ export const METRICS = {
   returns: { fn: getReturns, label: "Returns", description: "How many items customers sent back, and how many units that was, from a start date to an end date. It needs both dates, so turn \"last week\", \"last 30 days\", \"this month\" or \"Sept 1 through last Sunday\" into an exact start date and end date first. A return counts on the day it came back, not the day it was ordered: a jacket bought in August and sent back last week counts as last week. This gives the total only. It does not say which products or categories came back; for \"which jackets came back\" or \"most returned\", use returned items, and for why, use returns by reason." },
   returns_by_reason: { fn: getReturnsByReason, label: "Returns by reason", description: "Returned line items grouped by reason, for items whose RETURN DATE is in the range." },
   returned_items: { fn: getReturnedItems, label: "Returned items", description: "Row-level list of items whose RETURN DATE is in the range." },
-  weekly_sales: { fn: getWeeklySales, label: "Sales by week", description: "Total sales per 7-day week for orders placed from start_date to end_date. Weeks count back from the fixed reference date 2025-10-27, so one week is always 2025-10-21 to 2025-10-27." },
+  weekly_sales: { fn: getWeeklySales, label: "Sales by week", description: "Total sales per 7-day week for orders placed from start_date to end_date. Weeks count back from the fixed reference date 2025-10-27, so one week is always last week, 2025-10-20 to 2025-10-26." },
   daily_gross_sales: { fn: getDailyGrossSales, label: "Gross sales per day", description: "Gross sales (quantity x price, before discounts and returns) per order date." },
   daily_net_sales: { fn: getDailyNetSales, label: "Net sales per day", description: "Sales by order date minus refunds by return date, per day." },
   daily_orders: { fn: getDailyOrders, label: "Orders per day", description: "Number of orders placed (processed) per day." },
